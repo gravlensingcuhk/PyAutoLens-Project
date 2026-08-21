@@ -1,5 +1,5 @@
 import json
-from autoconf import jax_wrapper  # Sets JAX environment before other imports 
+from autoconf import jax_wrapper  # Sets JAX environment before other imports
 import sys
 from os import path
 import autofit as af
@@ -18,8 +18,55 @@ data_path = path.join(workspace_path, 'data', 'cowls')
 
 use_jax = False
 
+
+# =====================================================================
+# <<< REGULARISATION STRENGTH CONTROL >>>
+# ---------------------------------------------------------------------
+# AdaptSplit regularisation strength is set by the priors on its two
+# coefficients (both default LogUniform(1e-6, 1e6)). Raising their
+# lower_limit puts a FLOOR under the strength while still leaving them
+# FREE to be fitted by the search.
+#
+#   inner_coefficient -> strength in bright (high-signal) source pixels
+#   outer_coefficient -> strength in faint (low-signal / background) pixels
+#
+# The coefficients enter H squared (lambda_i^2), so the FLOOR on the
+# squared strength is (lower_limit)^2.
+#
+#   CHOSEN VALUES:
+#     inner_coefficient  floor = 1e-3  (was 1e-6 -> x1000  coefficient)
+#     outer_coefficient  floor = 1e-1  (was 1e-6 -> x100000 coefficient)
+#
+#   i.e. squared-strength floors:
+#     inner: (1e-6)^2 -> (1e-3)^2 = 1e-6   (x 1,000,000)
+#     outer: (1e-6)^2 -> (1e-1)^2 = 1e-2   (x 100,000,000)
+#
+#   WHY outer > inner: over-fitting / pixelization artefacts live in the
+#   faint outskirts, so we smooth there hardest; bright pixels keep real
+#   structure with only a mild floor.
+#
+#   TUNING (only a floor -- the search still fits above it):
+#     - want it EVEN stronger -> raise these lower_limits (e.g. 1e0, 1e1)
+#     - want to smooth ONLY outskirts -> set inner back to 1e-6
+#     - want to BIAS toward stronger (not just forbid weak) -> lower
+#       upper_limit, or switch to a LogGaussianPrior centred on a target
+# =====================================================================
+def make_regularization():
+    regularization = af.Model(al.reg.AdaptSplit)
+    regularization.inner_coefficient = af.LogUniformPrior(
+        lower_limit=1.0e-3,      # floor for bright pixels
+        upper_limit=1.0e6,
+    )
+    regularization.outer_coefficient = af.LogUniformPrior(
+        lower_limit=1.0e-1,      # floor for faint/background pixels
+        upper_limit=1.0e6,
+    )
+    return regularization
+# =====================================================================
+
+
 """
-__Dataset__ 
+__Dataset__
 Load and mask the data.
 """
 dataset_name = str(sys.argv[1])
@@ -49,7 +96,7 @@ mask_extra_galaxies = al.Mask2D.from_fits(
 dataset = dataset.apply_noise_scaling(mask=mask_extra_galaxies)
 mask_radius = info_file['mask_radius']
 mask = al.Mask2D.circular(
-    shape_native=dataset.shape_native, 
+    shape_native=dataset.shape_native,
     pixel_scales=dataset.pixel_scales,
     radius=mask_radius,
 )
@@ -199,7 +246,7 @@ source_pix_result_1 = slam_pipeline.source_pix.run_1(
     analysis=analysis,
     source_lp_result=source_lp_result,
     mesh_init=al.mesh.Delaunay(pixels=image_plane_mesh_grid.shape[0], zeroed_pixels=edge_pixels_total),
-    regularization_init=af.Model(al.reg.AdaptSplit),
+    regularization_init=make_regularization(),      # <<< CHANGED
 )
 
 """
@@ -227,7 +274,7 @@ image_plane_mesh_grid = al.image_mesh.append_with_circle_edge_points(
 )
 
 adapt_images = al.AdaptImages(
-    galaxy_name_image_dict=galaxy_image_name_dict,
+    galaxy_image_name_dict=galaxy_image_name_dict,
     galaxy_name_image_plane_mesh_grid_dict={
         "('galaxies', 'source')": image_plane_mesh_grid
     },
@@ -262,7 +309,7 @@ source_pix_result_2 = slam_pipeline.source_pix.run_2(
     mesh=al.mesh.Delaunay(
         pixels=image_plane_mesh_grid.shape[0], zeroed_pixels=edge_pixels_total
     ),
-    regularization=af.Model(al.reg.AdaptSplit),
+    regularization=make_regularization(),           # <<< CHANGED
 
 )
 
@@ -334,4 +381,3 @@ multipole_result = slam_pipeline.mass_total.run(
     reset_shear_prior=True,
     name='mass_multipole'
 )
-
