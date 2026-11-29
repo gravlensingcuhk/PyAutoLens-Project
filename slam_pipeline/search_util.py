@@ -59,6 +59,9 @@ retry the mass stages with a larger live set (more good-region seeds and better 
 more bound networks, and more frequent bound rebuilds, without touching the model or any other
 stage. `n_live` / `n_networks` / `n_like_new_bound` are Nautilus identifier fields, so an
 overridden mass stage writes a fresh search directory rather than resuming a stalled checkpoint.
+`PYAUTOLENS_MASS_N_EFF` lowers the discard-exploration top-up target (default 500) for the same
+reason: a railed prior-boundary posterior plateaus at N_eff ~ 60 and never completes (J18
+mass_EPL, 2026-11-29; the top-100 of 1.16M samples carried 51% of the weight).
 
 __Waiting For A Shared Search__
 
@@ -281,6 +284,11 @@ def mass_nautilus_overrides() -> dict:
         overrides["enlarge_per_dim"] = float(enlarge_per_dim)
     if _flag("PYAUTOLENS_MASS_DISCARD_EXPLORATION"):
         overrides["discard_exploration"] = True
+    n_eff = os.environ.get("PYAUTOLENS_MASS_N_EFF")
+    if n_eff is not None:
+        # The discard-exploration top-up target (default 500). A railed prior-boundary
+        # posterior plateaus at N_eff ~60 and never completes (J18 mass_EPL, 2026-11-29).
+        overrides["n_eff"] = int(n_eff)
     return overrides
 
 
