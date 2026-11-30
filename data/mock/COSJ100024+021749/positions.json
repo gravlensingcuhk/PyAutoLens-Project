@@ -1,20 +1,45 @@
 {
-    "type": "instance",
-    "class_path": "autoarray.structures.grids.irregular_2d.Grid2DIrregular",
-    "arguments": {
-        "values": {
-            "type": "ndarray",
-            "array": [
-                [
-                    0.21000000000000418,
-                    -0.21000000000000418
-                ],
-                [
-                    -0.8100000000000162,
-                    0.450000000000009
-                ]
-            ],
-            "dtype": "float64"
+    "type": "list",
+    "values": [
+        {
+            "type": "instance",
+            "class_path": "autoarray.structures.grids.irregular_2d.Grid2DIrregular",
+            "arguments": {
+                "values": {
+                    "type": "ndarray",
+                    "array": [
+                        [
+                            0.33,
+                            -0.21
+                        ],
+                        [
+                            -0.571,
+                            0.72
+                        ]
+                    ],
+                    "dtype": "float64"
+                }
+            }
+        },
+        {
+            "type": "instance",
+            "class_path": "autoarray.structures.grids.irregular_2d.Grid2DIrregular",
+            "arguments": {
+                "values": {
+                    "type": "ndarray",
+                    "array": [
+                        [
+                            0.309,
+                            -0.021
+                        ],
+                        [
+                            -0.961,
+                            0.126
+                        ]
+                    ],
+                    "dtype": "float64"
+                }
+            }
         }
-    }
+    ]
 }
