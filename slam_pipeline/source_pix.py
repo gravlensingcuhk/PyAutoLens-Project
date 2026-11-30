@@ -78,6 +78,29 @@ is told apart by `model.info` (mesh class). If that `source_lp[1]` is still bein
 Hilbert runner waits for it instead of dying on the running-search lock (`search_util`
 "__Waiting For A Shared Search__", 2026-11-02).
 
+__The HilbertSNR Weighting (v11, 2026-11-30)__
+
+`PYAUTOLENS_HILBERT_WEIGHTING=snr` (the default since v11) replaces the legacy Hilbert
+weighting with `al.image_mesh.HilbertSNR` (PyAutoArray#717/#718, cherry-picked onto the
+vendored `production/cowls` as `production/cowls-hilbertsnr`; see pyauto/PROVENANCE.md): a
+fixed point budget in absolute S/N -- 25% of points spread evenly over the mask, 70% by a soft
+S/N saturation (zero at S/N <= 2, saturating for bright pixels), 5% on the brightest cells, no
+more than 8 points per image pixel -- instead of `(adapt / max) ** weight_power` floored at
+`weight_floor`, where the brightest pixel set the scale for everything else (at peak S/N 250
+with the old settings, every pixel below S/N ~67 got the floor weight, the same as empty sky;
+J0959's AGN point source is exactly that failure mode). The mesh reads the RAW S/N map (the
+S/N cap, `HILBERT_WEIGHT_POWER`/`HILBERT_WEIGHT_FLOOR` and `ADAPT_FLOOR_FRAC` are legacy-only),
+the regularization adapts to its soft transform (`al.image_mesh.soft_snr_map_from`, the signal
+HilbertSNR itself uses), and the edge ring is appended by the mesh's own `edge_pixels`
+(same ring, same `zeroed_pixels` convention). The weighting was fitted on 10 HST + 10 JWST
+(COWLS) datasets and checked on 19 lenses from peak S/N 5 to 1000 (the HST project's
+`delaunay_nn` production runs this exact stack); the autogalaxy `adapt_minimum_percent` floor
+(0.01) is left on, matching that validation. `PYAUTOLENS_HILBERT_WEIGHTING=legacy` keeps the
+v4-v10 scheme for A/Bs. Like the legacy knobs, the weighting enters through the adapt images,
+not the model, so it does NOT change the search identifier -- but it changes the grid VALUES,
+so a new-weighting runner must never resume a checkpoint built on the old grid (v11 uses fresh
+output directories).
+
 __The Adapt Floor (2026-11-12)__
 
 J18's 2026-11 AdaptSplit chain converged and fit the image plane (noise-like residuals) but
@@ -136,6 +159,12 @@ HILBERT_PIXELS_OVERRIDE = int(os.environ.get("PYAUTOLENS_HILBERT_PIXELS", 0)) or
 HILBERT_ADAPT_SNR_SATURATE = 50  # cap the adapt image at the S/N of its 50th brightest pixel
 EDGE_PIXELS_TOTAL = 30
 
+# See "__The HilbertSNR Weighting__". "snr" (default since v11, 2026-11-30) or "legacy" (the
+# v4-v10 weight_power/weight_floor scheme on the capped adapt image).
+HILBERT_WEIGHTING = os.environ.get("PYAUTOLENS_HILBERT_WEIGHTING", "snr").lower()
+if HILBERT_WEIGHTING not in ("snr", "legacy"):
+    raise ValueError(f"PYAUTOLENS_HILBERT_WEIGHTING must be 'snr' or 'legacy', not {HILBERT_WEIGHTING!r}")
+
 # See "__The Adapt Floor__". 0.0 = off (the HST behaviour).
 ADAPT_FLOOR_FRAC = float(os.environ.get("PYAUTOLENS_ADAPT_FLOOR_FRAC", 0.0))
 HILBERT_REGULARIZATIONS = {
@@ -187,17 +216,48 @@ def adapt_images_from(
     """
     The adapt images for the source mesh, built from `result`'s source image.
 
-    Returns `(adapt_images, source_image_raw)`: the adapt images carry the S/N-capped copy of
-    the source image, `source_image_raw` is the uncapped one for the over-sampling map (see
-    "__The Adapt Image__"). The default cap is the S/N of the 50th-brightest source pixel,
-    never below 3, for both mesh families. An explicit `adapt_snr_cap` takes precedence. For
-    the Hilbert mesh (`mesh="hilbert"`, default from `PYAUTOLENS_MESH`) the adapt images also
-    carry the image-plane mesh grid with its ring of edge points (see "__The Hilbert Mesh__");
-    `mask` is then required.
+    Returns `(adapt_images, source_image_raw)`: `source_image_raw` is the uncapped S/N map for
+    the over-sampling map (see "__The Adapt Image__"). What the adapt images carry depends on
+    the mesh: for the Hilbert mesh under the default HilbertSNR weighting it is the soft S/N
+    transform of the raw map plus the image-plane mesh grid with its edge points (see "__The
+    HilbertSNR Weighting__"); otherwise it is the S/N-capped copy of the source image (default
+    cap the S/N of the 50th-brightest pixel, never below 3, explicit `adapt_snr_cap` takes
+    precedence), plus the legacy-weighted mesh grid for `HILBERT_WEIGHTING="legacy"` (see
+    "__The Hilbert Mesh__"). `mask` is required for the Hilbert mesh.
     """
     mesh = mesh_from_env() if mesh is None else mesh
     galaxy_image_name_dict = al.galaxy_name_image_dict_via_result_from(result=result)
     source_image_raw = galaxy_image_name_dict[SOURCE_KEY]
+
+    if mesh == "hilbert" and HILBERT_WEIGHTING == "snr":
+        # See "__The HilbertSNR Weighting__": the mesh reads the raw S/N map and the
+        # regularization its soft transform; the S/N cap and the weight knobs are legacy-only.
+        if mask is None:
+            raise ValueError("adapt_images_from needs the mask for the Hilbert mesh")
+        pixels = HILBERT_PIXELS_OVERRIDE or al.model_util.hilbert_pixels_from_pixel_scale(
+            mask.pixel_scales[0]
+        )
+        print(
+            f"HILBERTSNR pixels={pixels} (+{EDGE_PIXELS_TOTAL} edge)  "
+            f"regularization={hilbert_regularization_from_env().__name__}  "
+            f"mask_radius={mask.circular_radius:.2f}\"",
+            flush=True,
+        )
+        image_mesh = al.image_mesh.HilbertSNR(pixels=pixels, edge_pixels=EDGE_PIXELS_TOTAL)
+        image_plane_mesh_grid = image_mesh.image_plane_mesh_grid_from(
+            mask=mask, adapt_data=source_image_raw
+        )
+        galaxy_image_name_dict[SOURCE_KEY] = al.Array2D(
+            values=al.image_mesh.soft_snr_map_from(np.asarray(source_image_raw.array)),
+            mask=source_image_raw.mask,
+        )
+        return (
+            al.AdaptImages(
+                galaxy_name_image_dict=galaxy_image_name_dict,
+                galaxy_name_image_plane_mesh_grid_dict={SOURCE_KEY: image_plane_mesh_grid},
+            ),
+            source_image_raw,
+        )
 
     if adapt_snr_cap is None:
         adapt_snr_cap = hilbert_snr_cap_for(source_image_raw)
