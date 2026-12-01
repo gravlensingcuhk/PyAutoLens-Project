@@ -55,10 +55,22 @@ def _shared_mass_shear_from(source_lp_result_0):
 
 
 def _dataset_model_for(index: int):
-    """Band-to-band astrometry freedom: free grid offset on non-primary bands."""
+    """Band-to-band astrometry freedom: free grid offset on non-primary bands.
+
+    The library default pins `DatasetModel.grid_offset` to `Constant(0.0)`
+    (`autogalaxy/config/priors/dataset_model.yaml`), so an unmodified `af.Model(al.DatasetModel)`
+    gives NO offset freedom — free it explicitly. Uniform +/- `PYAUTOLENS_GRID_OFFSET_MAX`
+    (default 0.1", ~1.7 LW / 3.3 SW pixels): the reduction's band-to-band astrometry is
+    unverified and a sub-pixel misregistration pulls the shared mass model (J24's mb bad mode
+    survived positions, masks and mesh changes, 2026-12-01).
+    """
     if index == 0:
         return None
-    return af.Model(al.DatasetModel)
+    offset_max = float(os.environ.get("PYAUTOLENS_GRID_OFFSET_MAX", 0.1))
+    dataset_model = af.Model(al.DatasetModel)
+    dataset_model.grid_offset.grid_offset_0 = af.UniformPrior(lower_limit=-offset_max, upper_limit=offset_max)
+    dataset_model.grid_offset.grid_offset_1 = af.UniformPrior(lower_limit=-offset_max, upper_limit=offset_max)
+    return dataset_model
 
 
 def run_1__multi_shared(
