@@ -269,6 +269,17 @@ class SearchUpdater:
         signalling the caller to skip the instance-dependent outputs.
         """
         samples = self._samples_from(model, search_internal)
+
+        if len(samples.sample_list) == 0:
+            # Nautilus with discard_exploration returns an empty sample set at the
+            # exploration -> top-up transition (exploration samples discarded, no
+            # top-up samples yet): there is nothing to summarise or save.
+            self._logger.info(
+                "Update skipped: the search returned no samples (mid-exploration with "
+                "discard_exploration)."
+            )
+            return samples, None, None, samples
+
         samples_summary = samples.summary()
 
         log_message = not during_analysis and not self._disable_output

@@ -132,7 +132,12 @@ class SamplesPDF(Samples):
         This does not necessarily imply the `NonLinearSearch` has converged overall, only that errors and visualization
         can be performed numerically.
         """
-        if np.max(self.weight_list) > 0.99:
+        weights = np.asarray(self.weight_list)
+        if weights.size == 0:
+            # No weighted samples yet (e.g. an update during exploration with
+            # discard_exploration, when every sample so far is exploration-only).
+            return False
+        if np.max(weights) > 0.99:
             return False
         return True
 
