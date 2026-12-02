@@ -61,6 +61,7 @@ reads the file; every stage gets one `PositionsLH` per set (the penalties add).
 """
 
 import logging
+import os
 from typing import List, Optional, Sequence, Union
 
 import autofit as af
@@ -79,7 +80,15 @@ def positions_sets_from(file_path: str) -> List[al.Grid2DIrregular]:
     """
     The position sets of a `positions.json`: one `Grid2DIrregular` per source feature, in file
     order (one for a plain single-grid file). See "__Position Sets__".
+
+    `PYAUTOLENS_POSITIONS_FILE` overrides `file_path` (A/B diagnostics of the marks, e.g. the
+    2026-12-02 stale-vs-re-marked J18 source_lp stall test). Print the resolved file so the
+    log records which marks the chain ran with.
     """
+    override = os.environ.get("PYAUTOLENS_POSITIONS_FILE")
+    if override:
+        file_path = override
+        print(f"POSITIONS: overridden to {file_path}", flush=True)
     obj = al.from_json(file_path=file_path)
     grids = obj if isinstance(obj, list) else [obj]
     return [al.Grid2DIrregular(values=grid) for grid in grids]
