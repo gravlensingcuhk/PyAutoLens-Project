@@ -66,6 +66,8 @@ from typing import List, Optional, Sequence, Union
 
 import autofit as af
 import autolens as al
+import autogalaxy as ag
+from autolens.point.max_separation import SourceMaxSeparation
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +76,77 @@ MINIMUM_THRESHOLD = 0.075
 
 # The default threshold cap (arcsec); the runners pass a per-lens value, see "__The Threshold__".
 MAXIMUM_THRESHOLD = 0.15
+
+
+# ---- The Wall Shape ("__The Soft Wall__") ------------------------------------------------------
+#
+# The stock `al.PositionsLH` penalty is a hard wall: 0 inside the threshold, and
+# `1e8 * (separation - threshold)` outside it. The wall's position in mass-parameter space moves
+# with the hand-marked positions, so a ~30-60 mas re-mark discontinuously reshapes the likelihood
+# surface the exploration collapses through. On J18's F150W source_lp (2026-12-02, jobs 492825 /
+# 492817) the re-marked positions put Nautilus into a non-converging exploration state (>1M
+# likelihood calls, f_live pinned at 1.0, the bound count multiplying past 130) while the identical
+# chain with the stale marks converged in 125k calls — even though every converged mass model
+# satisfies both mark sets 5-20x below the threshold, so the wall is never active anywhere near
+# the good mode. A smooth wall cannot cliff-edge the exploration this way.
+#
+# `PYAUTOLENS_WALL=soft` (default `hard`, the stock behaviour) switches every PositionsLH this
+# module builds to `PositionsLHSoft`, whose penalty is `1e8 * overshoot^2` above the threshold:
+# zero (with zero gradient) at the wall, ~1e2 at 1 mas overshoot, ~1e4 at 10 mas, ~1e8 at 1" —
+# a gradient for the sampler to descend instead of a cliff. The soft wall is an A/B experiment
+# (output_test_softwall, 2026-12-03), not yet the production default.
+
+WALL = os.environ.get("PYAUTOLENS_WALL", "hard").lower()
+
+
+class PositionsLHSoft(al.PositionsLH):
+    """
+    `al.PositionsLH` with a smooth quadratic wall instead of the hard `1e8 * overshoot` ramp.
+    See "__The Soft Wall__" above. Identical below the threshold (no penalty); above it the
+    penalty is `log_likelihood_penalty_factor * (separation - threshold)^2`, which is C1-smooth
+    at the wall, so the exploration surface moves continuously with the marked positions.
+    """
+
+    def log_likelihood_penalty_from(self, instance, analysis, xp=None):
+        import numpy as np
+
+        if xp is None:
+            xp = np
+
+        tracer = analysis.tracer_via_instance_from(instance=instance)
+
+        if not tracer.has(cls=ag.mp.MassProfile) or len(tracer.planes) == 1:
+            return xp.array(0.0)
+
+        positions_fit = SourceMaxSeparation(
+            data=self.positions,
+            noise_map=None,
+            tracer=tracer,
+            plane_redshift=self.plane_redshift,
+            xp=xp,
+        )
+
+        max_separation = xp.max(
+            positions_fit.furthest_separations_of_plane_positions.array
+        )
+
+        overshoot = max_separation - self.threshold
+
+        return self.log_likelihood_penalty_factor * xp.where(
+            overshoot > 0.0, overshoot**2, xp.zeros_like(overshoot)
+        )
+
+
+def positions_lh_from(
+    positions: al.Grid2DIrregular, threshold: float, plane_redshift: Optional[float] = None
+) -> al.PositionsLH:
+    """
+    The `PositionsLH` for one set of positions: the stock hard-wall class unless
+    `PYAUTOLENS_WALL=soft` ("__The Soft Wall__"). Every positions penalty in the runners is
+    built here so the wall shape is one switch.
+    """
+    cls = PositionsLHSoft if WALL == "soft" else al.PositionsLH
+    return cls(positions=positions, threshold=threshold, plane_redshift=plane_redshift)
 
 
 def positions_sets_from(file_path: str) -> List[al.Grid2DIrregular]:
@@ -120,12 +193,30 @@ def positions_likelihood_list_from(
     positions_lh_list = []
     for positions_set in _as_sets(positions):
         try:
-            positions_lh = result.positions_likelihood_from(
-                factor=factor,
-                minimum_threshold=minimum_threshold,
-                maximum_threshold=maximum_threshold,
-                positions=positions_set,
-            )
+            if positions_set is None:
+                # No hand-marked positions: solve them from the previous result (the stock
+                # behaviour; always the hard wall, none of our lenses take this path).
+                positions_lh = result.positions_likelihood_from(
+                    factor=factor,
+                    minimum_threshold=minimum_threshold,
+                    maximum_threshold=maximum_threshold,
+                    positions=positions_set,
+                )
+            else:
+                # The same threshold `Result.positions_likelihood_from` computes (factor x the
+                # previous result's source-plane scatter, floored and capped), built through the
+                # factory so PYAUTOLENS_WALL selects the wall shape ("__The Soft Wall__").
+                threshold = result.positions_threshold_from(
+                    factor=factor,
+                    minimum_threshold=minimum_threshold,
+                    maximum_threshold=maximum_threshold,
+                    positions=positions_set,
+                )
+                if maximum_threshold is not None:
+                    threshold = min(threshold, maximum_threshold)
+                positions_lh = positions_lh_from(
+                    positions=positions_set, threshold=threshold
+                )
         except al.exc.PositionsException as e:
             logger.warning(f"Position penalty dropped: {e}")
             continue

@@ -100,7 +100,7 @@ def main():
     # positions likelihood constrains all (multi_band.py module docstring).
     def analysis_for(i, **kwargs):
         if i == 0 and "positions_likelihood_list" not in kwargs:
-            kwargs["positions_likelihood_list"] = [al.PositionsLH(threshold=0.2, positions=p) for p in positions]
+            kwargs["positions_likelihood_list"] = [slam_pipeline.positions_util.positions_lh_from(positions=p, threshold=0.2) for p in positions]
         return al.AnalysisImaging(
             dataset=datasets[i],
             settings=analysis_settings,

@@ -13,6 +13,7 @@ __Contents__
 - **Likelihood-Call Caps:** Why every setup search has a hard ceiling, and how a capped search is reported.
 - **The Sampler Pool:** Training Nautilus's networks on several CPU cores so a GPU is not idle-killed.
 - **Mass Stage Bound Learning:** Env overrides for the mass stages' Nautilus settings when the bound never shrinks.
+- **The Exploration-Stall Watchdog:** `PYAUTOLENS_STALL_CALLS` aborts an exploration that cannot terminate, and the stage restarts fresh.
 - **Waiting For A Shared Search:** A second process reaching a search another one is fitting waits for it.
 - **Batch Size:** `n_batch` from the environment: 16 on the CPU cluster, per lens on a GPU.
 - **Out-Of-Memory Retry:** Why a runner restarts itself with a smaller batch instead of failing.
@@ -62,6 +63,24 @@ overridden mass stage writes a fresh search directory rather than resuming a sta
 `PYAUTOLENS_MASS_N_EFF` lowers the discard-exploration top-up target (default 500) for the same
 reason: a railed prior-boundary posterior plateaus at N_eff ~ 60 and never completes (J18
 mass_EPL, 2026-11-29; the top-100 of 1.16M samples carried 51% of the weight).
+
+__The Exploration-Stall Watchdog__
+
+A likelihood-surface perturbation can leave Nautilus unable to finish *exploration*: the live
+set never shrinks (`f_live` pinned at 1.0), bounds keep multiplying, and the search burns its
+whole wall time without producing a stage result (J18's F150W source_lp with the 2026-11-05
+re-marked positions, 2026-12-02: jobs 492825 / 492817, >1M calls, 28 h, vs 125k calls to finish
+exploration with the stale marks; see `slam_pipeline/positions_util.py` "__The Soft Wall__").
+`PYAUTOLENS_STALL_CALLS` (unset = off) is the exploration call budget: `Nautilus.iterations_from`
+— which the vendored `call_search` invokes at every update chunk — raises `ExplorationStallError`
+when `explored` is still False past the budget. `run_with_oom_retry` then drops the stalled
+stage's checkpoint and its `.running` marker and re-executes the runner, so completed stages
+replay and the stalled stage starts over on nautilus's nondeterministic default seeding (setting
+`seed` would change the search identifiers and orphan the whole chain). After
+`MAX_STALL_RESTARTS` restarts the error is raised and the job fails loudly. A slow-but-converged
+top-up never trips the watchdog: `explored` is already True there. The budget should sit a few
+times above the stage's healthy exploration length (J18 F150W source_lp: 125k calls; the stalled
+runs passed 1M).
 
 __Waiting For A Shared Search__
 
@@ -134,6 +153,7 @@ git: committed from the phygpu clone, merged onto `master`, pulled on the HTCond
 import atexit
 import multiprocessing
 import os
+import shutil
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -164,6 +184,40 @@ OOM_MARKERS = (
     "scratch allocator",
     "failed to allocate",
 )
+
+# See "__The Exploration-Stall Watchdog__".
+MAX_STALL_RESTARTS = 2
+
+
+class ExplorationStallError(RuntimeError):
+    """
+    Nautilus's exploration phase never finished: `n_like` passed `PYAUTOLENS_STALL_CALLS` with
+    `explored` still False. Carries the search's output path so `run_with_oom_retry` can drop
+    the stalled stage's checkpoint and restart it fresh. See "__The Exploration-Stall Watchdog__".
+    """
+
+    def __init__(self, output_path, n_like):
+        self.output_path = str(output_path)
+        self.n_like = int(n_like)
+        super().__init__(
+            f"exploration unfinished after {self.n_like} likelihood calls: {self.output_path}"
+        )
+
+
+def _stall_check(search, sampler) -> None:
+    """
+    The watchdog's per-update check ("__The Exploration-Stall Watchdog__"): raise
+    `ExplorationStallError` when the sampler is still exploring past the call budget. Off unless
+    `PYAUTOLENS_STALL_CALLS` is set. `explored` flips True the moment exploration ends, so a
+    slow-but-converged top-up (the J18 F277W multipole plateau, 2026-12-01) never trips this —
+    only an exploration that cannot terminate does.
+    """
+    budget = int(os.environ.get("PYAUTOLENS_STALL_CALLS", "0"))
+    if budget <= 0 or getattr(sampler, "explored", True):
+        return
+    n_like = int(getattr(sampler, "n_like", 0))
+    if n_like >= budget:
+        raise ExplorationStallError(output_path=search.paths.output_path, n_like=n_like)
 
 
 def n_batch() -> int:
@@ -366,6 +420,17 @@ class Nautilus(af.Nautilus):
 
         return PooledSampler
 
+    def iterations_from(self, search_internal, iterations_per_full_update=None):
+        # The vendored `call_search` calls this at every update chunk, which makes it the
+        # watchdog's checkpoint ("__The Exploration-Stall Watchdog__"). No-op unless
+        # PYAUTOLENS_STALL_CALLS is set.
+        result = super().iterations_from(
+            search_internal=search_internal,
+            iterations_per_full_update=iterations_per_full_update,
+        )
+        _stall_check(self, search_internal)
+        return result
+
 
 # ---- JAX cache clearing between stages -------------------------------------------------------
 
@@ -401,13 +466,45 @@ def _restart() -> None:
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
+def _fresh_restart_stalled_stage(output_path: str) -> None:
+    """
+    Force the stalled stage to start fresh on the next process run: delete its Nautilus
+    checkpoint (otherwise the sampler resumes the same trajectory and re-stalls) and any
+    `.running` marker the dead fit left behind (otherwise the restarted process waits on its
+    own previous incarnation). Completed stages are untouched — their zips / `.completed`
+    markers replay as usual. The fresh trajectory comes from nautilus's nondeterministic
+    default seeding; no seed is set because `seed` enters the search identifier when set, which
+    would orphan every completed stage of the chain.
+    """
+    out = Path(output_path)
+    checkpoint = out / "files" / "search_internal" / "checkpoint.hdf5"
+    if checkpoint.exists():
+        checkpoint.unlink()
+    shutil.rmtree(f"{out}.running", ignore_errors=True)
+
+
 def run_with_oom_retry(main) -> None:
     """
     Run `main()`, restarting the process with `floor(0.8 n_batch)` on an out-of-memory failure,
     or with the same batch when a sampler-pool worker died (at most `MAX_POOL_RESTARTS` times).
+    An `ExplorationStallError` ("__The Exploration-Stall Watchdog__") restarts the process with
+    the stalled stage's checkpoint dropped, at most `MAX_STALL_RESTARTS` times.
     """
     try:
         main()
+    except ExplorationStallError as e:
+        restarts = int(os.environ.get("PYAUTOLENS_STALL_RESTARTS", "0"))
+        if restarts >= MAX_STALL_RESTARTS:
+            print(f"EXPLORATION STALL persisted through {restarts} restarts: {e}", flush=True)
+            raise
+        print(
+            f"EXPLORATION STALL: {e} — dropping the stage's checkpoint and restarting fresh "
+            f"(restart {restarts + 1}/{MAX_STALL_RESTARTS})",
+            flush=True,
+        )
+        _fresh_restart_stalled_stage(e.output_path)
+        os.environ["PYAUTOLENS_STALL_RESTARTS"] = str(restarts + 1)
+        _restart()
     except Exception as e:
         if type(e).__name__ == "BrokenProcessPool":
             restarts = int(os.environ.get("PYAUTOLENS_POOL_RESTARTS", "0"))

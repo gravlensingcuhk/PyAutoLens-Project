@@ -127,7 +127,7 @@ def main():
     __SOURCE LP PIPELINE__
     """
     analysis = al.AnalysisImaging(dataset=dataset, use_jax=use_jax, settings=analysis_settings,
-                                  positions_likelihood_list=[al.PositionsLH(threshold=0.2, positions=p) for p in positions],)
+                                  positions_likelihood_list=[slam_pipeline.positions_util.positions_lh_from(positions=p, threshold=0.2) for p in positions],)
 
     source_bulge = slam_pipeline.mge_model_from(
         total_gaussians=30, gaussian_per_basis=1, log10_sigma_list=np.linspace(-3, np.log10(1), 30),

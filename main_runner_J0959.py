@@ -127,7 +127,7 @@ def main():
     __SOURCE LP PIPELINE__
     """
     analysis = al.AnalysisImaging(dataset=dataset, use_jax=use_jax, settings=analysis_settings,
-                                  positions_likelihood_list=[al.PositionsLH(threshold=0.2, positions=p) for p in positions],)
+                                  positions_likelihood_list=[slam_pipeline.positions_util.positions_lh_from(positions=p, threshold=0.2) for p in positions],)
 
     # Explicit AGN + host decomposition (2026-11-12): with both bases spanning the full sigma
     # range, the v5 fit put both centres 0.017" apart and built the same core+pedestal twice.
