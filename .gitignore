@@ -29,7 +29,10 @@ output_sam_v7/
 output_sam_v8/
 output_sam_v9/
 output_sam_v10*/
+output_sam_v11*/
 output_test_as*/
+output_test_stalepos/
+final_outputs/
 # The whole figures folder is local-only (2026-11-29): scripts, remade fit panels and one-off plots
 figures/
 output_v2/
