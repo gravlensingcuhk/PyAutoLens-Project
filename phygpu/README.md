@@ -72,7 +72,16 @@ Settings `phygpu/activate.sh` exports (unset on the CPU cluster):
 | `PYAUTOLENS_REGULARIZATION` | unset (`adapt_split`) | Hilbert mesh only: `constant_split` for the HST control. |
 | `PYAUTOLENS_PROJECT_ROOT` | the clone | Where the runners find `config/`, `data/` and write `output_sam_v4/`. |
 
-## Getting results to the HTCondor cluster
+## Getting results off phygpu
+
+**2026-12-04: the git commit-push-pull of output archives described below is
+stopped.** Pull results directly with rsync over ssh to the local machine and
+curate finished stage zips into `final_outputs/<lens>/<band>/` (tracked in git
+there). Code and config still travel through git. The section below is kept
+for the `.gitignore`/checkpoint details, which still apply to what rsync
+should skip (`*.hdf5`, `.running`, `*.replay-*`).
+
+### (old git route)
 
 Results travel through git. On phygpu, once a stage (or the whole chain) has finished:
 
