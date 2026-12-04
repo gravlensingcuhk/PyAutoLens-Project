@@ -32,9 +32,10 @@ output_sam_v10*/
 output_sam_v11*/
 output_test_as*/
 output_test_stalepos/
-final_outputs/
 # The whole figures folder is local-only (2026-11-29): scripts, remade fit panels and one-off plots
 figures/
+# docs/ is local-only session notes (2026-12-04); the global memory store is the record
+docs/
 output_v2/
 output_v3/
 output_wrongps/
