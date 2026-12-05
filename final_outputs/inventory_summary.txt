@@ -1,0 +1,104 @@
+PyAutoLens-Project: final_outputs simplified inventory
+Generated 2026-12-03 from the archived .zip search outputs.
+Only settings that vary between lenses (or bands) are listed per lens;
+settings identical everywhere are collected in "Common to all chains" below.
+Full per-stage detail is in inventory.txt.
+
+================================================================================
+COMMON TO ALL CHAINS
+================================================================================
+Search: slam_pipeline.search_util.Nautilus, JAX batched path, f_live 0.01 for
+the parametric stages and 0.05 for source_pix, split_threshold 100.
+n_batch is machine-dependent (6/12 for J0959, 8/16 for J18/J24) and does not
+affect the model.
+
+Shear prior, source_lp / source_pix / light stages (every lens, every band):
+  gamma_1, gamma_2 ~ TruncatedGaussian(mean=0.0, sigma=0.03, limits +/-0.1)
+
+source_pix[1] / source_pix[2] pixelization (every lens, every band):
+  mesh = Delaunay
+  regularization = AdaptSplitPower, free in both runs:
+    inner_coefficient ~ LogUniform(1e-6, 1e6)
+    outer_coefficient ~ LogUniform(1e-6, 1e6)
+    signal_scale      ~ Uniform(0, 1)
+  source_pix[1]: n_live = 200,  source_pix[2]: n_live = 300
+  (v11 chains for J18/J24 weight the image mesh with HilbertSNR; J0959's chain
+   uses the legacy Hilbert weighting. The weighting lives in the adapt images,
+   not the model, so it does not appear in the archived model.info.)
+
+Mass stages (mass_EPL, mass_multipole), every lens:
+  mesh swapped to DelaunayNN (re-triangulated per likelihood call).
+  mass PowerLaw, 6 free params; mass centre ~ Gaussian(mean=0.0, sigma=0.1).
+  EPL ell_comps ~ Gaussian prior centred on the lens light's brightest
+  Gaussian group, sigma = 0.4 (mean varies per band; ~0.05-0.06 for J0959,
+  ~0.30-0.31 for J18, ~0.095-0.23 for J24).
+  mass_multipole adds m=3 + m=4 multipoles:
+    shape_multipole_comps ~ TruncatedGaussian(mean=0.0, sigma=0.01, limits +/-0.1)
+  light[1]: n_live = 150 everywhere.
+
+Pixel scale is band-level: F150W 0.03"/px, F277W / F444W 0.06"/px.
+
+================================================================================
+COSJ095921+020638  (J0959; lensed AGN)
+================================================================================
+z_lens = 0.551, z_source = 3.35, mask_radius = 2.2".
+Bands archived: F150W, F277W, F444W, F115W.
+Stage coverage: F150W source/light + mass_EPL only; F277W full chain through
+mass_multipole; F444W source/light + mass_EPL only; F115W source/light +
+mass_EPL (mass_EPL added 2026-12-04; mass_multipole running on phygpu as job
+493171).
+
+source_lp (17 free params, n_live = 600):
+  lens light = single MGE group of 30 Gaussians (20 with fixed spherical
+  geometry, last 10 with free ell_comps).
+  source = AGN point basis (10 spherical Gaussians, sigma 0.0001-0.03")
+         + elliptical host basis (20 Gaussians, sigma 0.03-1.0").
+
+Mass stages:
+  shear prior = TruncatedGaussian(mean=0.0, sigma=0.05, limits +/-0.1)
+  -> the PYAUTOLENS_SHEAR_MAX widening was NOT applied for this lens
+     (J18/J24 below run +/-0.2).
+  einstein_radius ~ TruncatedGaussian(mean=0.75, sigma=0.05,
+                                      limits 0.66-0.78)  (positions scan).
+  n_live = 1500 for both mass_EPL and mass_multipole (vs 300/400 for the
+  other lenses).
+
+================================================================================
+COSJ100018+022138  (J18)
+================================================================================
+z_lens = 1.53, z_source = 3.147, mask_radius = 1.5".
+Bands archived: F150W, F277W, F444W.
+Stage coverage: F150W source/light stages only (no mass models archived);
+F277W and F444W full chains through mass_multipole.
+
+source_lp (19 free params, n_live = 600):
+  lens light = one 30-Gaussian MGE group (single group; J24 uses two).
+  source = bulge basis (30 Gaussians) + disk basis (30 Gaussians),
+  independent centres and ellipticities.
+
+Mass stages (F277W, F444W):
+  shear prior = TruncatedGaussian(mean=0.0, sigma=0.05, limits +/-0.2)
+  (PYAUTOLENS_SHEAR_MAX = 0.2 override).
+  einstein_radius ~ TruncatedGaussian(mean=0.41, sigma=0.06,
+                                      limits 0.35-0.55).
+  n_live = 300 (mass_EPL), 400 (mass_multipole).
+
+================================================================================
+COSJ100024+021749  (J24)
+================================================================================
+z_lens = 0.3617, z_source = 2.625, mask_radius = 2.2"; primary band F444W.
+Bands archived: F150W, F277W, F444W, all with full chains through
+mass_multipole.
+
+source_lp (21 free params, n_live = 600):
+  lens light = two ordered 30-Gaussian MGE groups (60 Gaussians total;
+  J18 uses a single group).
+  source = bulge basis (30 Gaussians) + disk basis (30 Gaussians),
+  independent centres and ellipticities.
+
+Mass stages:
+  shear prior = TruncatedGaussian(mean=0.0, sigma=0.05, limits +/-0.2)
+  (PYAUTOLENS_SHEAR_MAX = 0.2 override).
+  einstein_radius ~ TruncatedGaussian(mean=0.73, sigma=0.23,
+                                      limits 0.37-1.46).
+  n_live = 300 (mass_EPL), 400 (mass_multipole).

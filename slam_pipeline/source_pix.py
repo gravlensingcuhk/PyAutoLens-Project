@@ -39,12 +39,95 @@ ignore `image_plane_mesh_grid`, so the Hilbert mesh, the ring of circle edge poi
 
 __The Adapt Image__
 
-Both searches cap the source adapt image at S/N `ADAPT_SNR_CAP` on a copy: the adapt mesh and
-AdaptPower are max-normalised ((adapt/max)**power), so without the cap the single brightest
-source pixel dominates and starves the extended arc. The *uncapped* image drives the
-pixelization over-sampling map (sub-size 4 where the source S/N > 3, else 2), which must see the
-true S/N. Keep that ordering.
+Both searches cap the source adapt image on a copy at the S/N of its
+`HILBERT_ADAPT_SNR_SATURATE`-th (50th) brightest pixel, never below `ADAPT_SNR_CAP` (3). This is
+the HST production rule for both mesh families: a fixed cap of 3 flattened the whole arc, so the
+run-2 mesh's `weight_power` could only trade arc against background and the v3 RTU mesh did not
+zoom (J24 fitted `weight_power` ~0.01). An explicit `adapt_snr_cap` overrides the per-lens value.
+The *uncapped* image drives the pixelization over-sampling map (sub-size 4 where the source S/N >
+3, else 2), which must see the true S/N. Keep that ordering.
+
+Run 1 adapts to the SOURCE LP source. J24's run 2 uses SOURCE PIX 1's pixelized reconstruction,
+the standard two-stage adaption in its better v2 chain. J18 and J0959 deliberately keep run 2 on
+SOURCE LP: adapting to a fragmented PIX 1 reconstruction in v2 fed the clumps back into the fit;
+`PYAUTOLENS_ADAPT_RUN2=sp1` opts back into PIX 1 adaption (see "__The Adapt Floor__").
+
+__The Hilbert Mesh (re-trial, 2026-10-29)__
+
+`PYAUTOLENS_MESH=hilbert` switches both searches to the thesis scheme, ported from the HST
+project's `--mesh hilbert` (its `source_pix.py` "__The Hilbert Mesh__" and "__Edge Points__",
+and `docs/current_debugging_and_speedup.md` §0a, 2026-10-29): `al.image_mesh.Hilbert` places
+`hilbert_pixels_from_pixel_scale` points (1500 at 0.03"/px, 1250 at 0.06"/px) along a Hilbert
+curve weighted by the adapt image (max-normalised, `HILBERT_WEIGHT_POWER` 4, floored at
+`HILBERT_WEIGHT_FLOOR` 0.01), `append_with_circle_edge_points` adds `EDGE_PIXELS_TOTAL` points
+half a pixel outside the (circular) mask and `al.mesh.Delaunay(zeroed_pixels=...)` regularizes
+those to zero, and the regularization is `AdaptSplit` (or `ConstantSplit`, the HST control, via
+`PYAUTOLENS_REGULARIZATION=constant_split`). The adapt image is capped per lens at the S/N of
+its `HILBERT_ADAPT_SNR_SATURATE`-th (50th) brightest pixel, never below `ADAPT_SNR_CAP`, as for
+the RTU mesh.
+
+Why re-try what the RTU switch replaced: the 2026-10 ruggedness was traced to the per-step
+recomputation of the pixel signals, and the `weights` normalisation in `config/general.yaml`
+that smoothed RTU applies to every adaptive regularization but was never run on the Delaunay
+mesh here; and the vendored autoarray's sparse curvature is exact on a Delaunay mapper, so
+1250-1500 adaptive points cost about an RTU-30 call on a GPU (HST §0a). The expected gain is
+mesh-50 resolution on the arc at mesh-30 cost. Both meshes use the same adapt-image, positions
+and over-sampling code; the mesh class changes the search identifier from `source_pix[1]` on,
+so a Hilbert chain shares `source_lp[1]` with the RTU chain in the same output directory and
+is told apart by `model.info` (mesh class). If that `source_lp[1]` is still being fitted, the
+Hilbert runner waits for it instead of dying on the running-search lock (`search_util`
+"__Waiting For A Shared Search__", 2026-11-02).
+
+__The HilbertSNR Weighting (v11, 2026-11-30)__
+
+`PYAUTOLENS_HILBERT_WEIGHTING=snr` (the default since v11) replaces the legacy Hilbert
+weighting with `al.image_mesh.HilbertSNR` (PyAutoArray#717/#718, cherry-picked onto the
+vendored `production/cowls` as `production/cowls-hilbertsnr`; see pyauto/PROVENANCE.md): a
+fixed point budget in absolute S/N -- 25% of points spread evenly over the mask, 70% by a soft
+S/N saturation (zero at S/N <= 2, saturating for bright pixels), 5% on the brightest cells, no
+more than 8 points per image pixel -- instead of `(adapt / max) ** weight_power` floored at
+`weight_floor`, where the brightest pixel set the scale for everything else (at peak S/N 250
+with the old settings, every pixel below S/N ~67 got the floor weight, the same as empty sky;
+J0959's AGN point source is exactly that failure mode). The mesh reads the RAW S/N map (the
+S/N cap, `HILBERT_WEIGHT_POWER`/`HILBERT_WEIGHT_FLOOR` and `ADAPT_FLOOR_FRAC` are legacy-only),
+the regularization adapts to its soft transform (`al.image_mesh.soft_snr_map_from`, the signal
+HilbertSNR itself uses), and the edge ring is appended by the mesh's own `edge_pixels`
+(same ring, same `zeroed_pixels` convention). The weighting was fitted on 10 HST + 10 JWST
+(COWLS) datasets and checked on 19 lenses from peak S/N 5 to 1000 (the HST project's
+`delaunay_nn` production runs this exact stack); the autogalaxy `adapt_minimum_percent` floor
+(0.01) is left on, matching that validation. `PYAUTOLENS_HILBERT_WEIGHTING=legacy` keeps the
+v4-v10 scheme for A/Bs. Like the legacy knobs, the weighting enters through the adapt images,
+not the model, so it does NOT change the search identifier -- but it changes the grid VALUES,
+so a new-weighting runner must never resume a checkpoint built on the old grid (v11 uses fresh
+output directories).
+
+__The Adapt Floor (2026-11-12)__
+
+J18's 2026-11 AdaptSplit chain converged and fit the image plane (noise-like residuals) but
+the source plane still fragmented: clumps on the caustics and splattered isolated cells. Two
+structural causes, and the two env knobs that address them:
+
+1. The regularization weights come from pixel signals (the adapt image summed per mesh pixel,
+   normalised to max 1, `mapper_util.adaptive_pixel_signals_from`), and J18's adapt image is
+   the smooth SOURCE LP MGE -- it has ~zero floor away from the ring, so outlying cells get
+   ~zero regularization and can hold arbitrary flux. `PYAUTOLENS_ADAPT_FLOOR_FRAC` (0 = off)
+   floors the capped adapt image at that fraction of the cap, bounding the regularization
+   dynamic range. It does NOT affect the over-sampling map (built from the uncapped image).
+2. The Hilbert image mesh starves arc segments that are faint in the adapt image (the knots
+   are in the data but NOT in the smooth MGE adapt image): `PYAUTOLENS_HILBERT_WEIGHT_FLOOR`
+   (default 0.01) raises the floor of the image-mesh weight map so faint segments keep points;
+   `PYAUTOLENS_HILBERT_WEIGHT_POWER` (default 4) and `PYAUTOLENS_HILBERT_PIXELS` (default
+   `hilbert_pixels_from_pixel_scale`) are the other two mesh knobs.
+
+None of these enter the model, so they do NOT change the search identifier: tests with them
+must run in a fresh `PYAUTOLENS_OUTPUT_DIR` or the runner silently resumes the old result.
+`PYAUTOLENS_ADAPT_RUN2=sp1` (runner-side) additionally switches search 2's adapt image from
+SOURCE LP to the PIX 1 reconstruction (the standard scheme J24 uses; J18 avoided it while
+PIX 1 fragmented), which is the only variant that puts mesh points and regularization onto
+the knots themselves.
 """
+import os
+
 import autofit as af
 import autolens as al
 
@@ -56,14 +139,66 @@ from . import search_util
 
 SOURCE_KEY = "('galaxies', 'source')"
 
-# The source mesh, see "__The Source Mesh__". 25 x 25 (HST project: 30 x 30 on 3.5" masks; the
-# COWLS masks are 1.5" at 0.03-0.06"/px).
-RECT_SHAPE = (25, 25)
+# The source mesh, see "__The Source Mesh__". 60 x 60 since 2026-11-05 (50 x 50 in v3, 40 x 40
+# before): J18's source is ~0.05" across, one 40 x 40 cell over its 3" mask, and it fragmented;
+# the HST project used 30 x 30 on 3.5" masks with more extended sources. A source_pix search's
+# GPU memory scales with n_batch x the pixel count (search_util "__Batch Size__").
+RECT_SHAPE = (60, 60)
 
 # See "__The Adapt Image__".
-ADAPT_SNR_CAP = 3.0
+ADAPT_SNR_CAP = 3.0  # 10.0 in updated_output_v2/ (2026-10-28) only, see "__The Adapt Image__"
 PIX_OVER_SAMPLE_THRESHOLD = 3.0
 PIX_OVER_SAMPLE_SIZES = (4, 2)  # (where source S/N > threshold, elsewhere)
+
+# See "__The Hilbert Mesh__". The HST project's production values, env-overridable for the
+# 2026-11-12 fragmentation/coverage tests (PYAUTOLENS_HILBERT_*; see "__The Adapt Floor__").
+MESHES = ("rtu", "hilbert")
+HILBERT_WEIGHT_POWER = float(os.environ.get("PYAUTOLENS_HILBERT_WEIGHT_POWER", 4.0))
+HILBERT_WEIGHT_FLOOR = float(os.environ.get("PYAUTOLENS_HILBERT_WEIGHT_FLOOR", 0.01))
+HILBERT_PIXELS_OVERRIDE = int(os.environ.get("PYAUTOLENS_HILBERT_PIXELS", 0)) or None
+HILBERT_ADAPT_SNR_SATURATE = 50  # cap the adapt image at the S/N of its 50th brightest pixel
+EDGE_PIXELS_TOTAL = 30
+
+# See "__The HilbertSNR Weighting__". "snr" (default since v11, 2026-11-30) or "legacy" (the
+# v4-v10 weight_power/weight_floor scheme on the capped adapt image).
+HILBERT_WEIGHTING = os.environ.get("PYAUTOLENS_HILBERT_WEIGHTING", "snr").lower()
+if HILBERT_WEIGHTING not in ("snr", "legacy"):
+    raise ValueError(f"PYAUTOLENS_HILBERT_WEIGHTING must be 'snr' or 'legacy', not {HILBERT_WEIGHTING!r}")
+
+# See "__The Adapt Floor__". 0.0 = off (the HST behaviour).
+ADAPT_FLOOR_FRAC = float(os.environ.get("PYAUTOLENS_ADAPT_FLOOR_FRAC", 0.0))
+HILBERT_REGULARIZATIONS = {
+    "adapt_split": al.reg.AdaptSplit,
+    "constant_split": al.reg.ConstantSplit,
+    # lambda^2 coefficient convention, robust to likelihood overflow; see the class docstring
+    # and "__The Adapt Floor__" (2026-11-12 test).
+    "adapt_split_power": al.reg.AdaptSplitPower,
+}
+
+
+def mesh_from_env() -> str:
+    """`PYAUTOLENS_MESH`: `rtu` (default) or `hilbert`; see "__The Hilbert Mesh__"."""
+    mesh = os.environ.get("PYAUTOLENS_MESH", "rtu").lower()
+    if mesh not in MESHES:
+        raise ValueError(f"PYAUTOLENS_MESH must be one of {MESHES}, not {mesh!r}")
+    return mesh
+
+
+def hilbert_regularization_from_env():
+    """`PYAUTOLENS_REGULARIZATION` for the Hilbert mesh: `adapt_split` (default) or `constant_split`."""
+    name = os.environ.get("PYAUTOLENS_REGULARIZATION", "adapt_split").lower()
+    if name not in HILBERT_REGULARIZATIONS:
+        raise ValueError(
+            f"PYAUTOLENS_REGULARIZATION must be one of {tuple(HILBERT_REGULARIZATIONS)}, not {name!r}"
+        )
+    return HILBERT_REGULARIZATIONS[name]
+
+
+def hilbert_snr_cap_for(snr_map, saturate: int = HILBERT_ADAPT_SNR_SATURATE) -> float:
+    """The per-lens cap: the S/N of the `saturate`-th brightest pixel, never below `ADAPT_SNR_CAP`."""
+    values = np.sort(np.asarray(snr_map, dtype=float).ravel())[::-1]
+    nth = values[min(saturate, values.size) - 1]
+    return max(ADAPT_SNR_CAP, float(nth))
 
 # Nautilus stopping and caps live in search_util (shared with the other stages); re-exported
 # here because the runners and docs refer to them as source_pix's.
@@ -72,22 +207,102 @@ SETUP_N_LIKE_MAX = search_util.SETUP_N_LIKE_MAX
 report_if_capped = search_util.report_if_capped
 
 
-def adapt_images_from(result: af.Result, adapt_snr_cap: float = ADAPT_SNR_CAP):
+def adapt_images_from(
+    result: af.Result,
+    adapt_snr_cap: Optional[float] = None,
+    mask: Optional[al.Mask2D] = None,
+    mesh: Optional[str] = None,
+):
     """
-    The adapt images for a rectangular adaptive mesh, built from `result`'s source image.
+    The adapt images for the source mesh, built from `result`'s source image.
 
-    Returns `(adapt_images, source_image_raw)`: the adapt images carry the S/N-capped copy of
-    the source image, `source_image_raw` is the uncapped one for the over-sampling map (see
-    "__The Adapt Image__").
+    Returns `(adapt_images, source_image_raw)`: `source_image_raw` is the uncapped S/N map for
+    the over-sampling map (see "__The Adapt Image__"). What the adapt images carry depends on
+    the mesh: for the Hilbert mesh under the default HilbertSNR weighting it is the soft S/N
+    transform of the raw map plus the image-plane mesh grid with its edge points (see "__The
+    HilbertSNR Weighting__"); otherwise it is the S/N-capped copy of the source image (default
+    cap the S/N of the 50th-brightest pixel, never below 3, explicit `adapt_snr_cap` takes
+    precedence), plus the legacy-weighted mesh grid for `HILBERT_WEIGHTING="legacy"` (see
+    "__The Hilbert Mesh__"). `mask` is required for the Hilbert mesh.
     """
+    mesh = mesh_from_env() if mesh is None else mesh
     galaxy_image_name_dict = al.galaxy_name_image_dict_via_result_from(result=result)
     source_image_raw = galaxy_image_name_dict[SOURCE_KEY]
 
+    if mesh == "hilbert" and HILBERT_WEIGHTING == "snr":
+        # See "__The HilbertSNR Weighting__": the mesh reads the raw S/N map and the
+        # regularization its soft transform; the S/N cap and the weight knobs are legacy-only.
+        if mask is None:
+            raise ValueError("adapt_images_from needs the mask for the Hilbert mesh")
+        pixels = HILBERT_PIXELS_OVERRIDE or al.model_util.hilbert_pixels_from_pixel_scale(
+            mask.pixel_scales[0]
+        )
+        print(
+            f"HILBERTSNR pixels={pixels} (+{EDGE_PIXELS_TOTAL} edge)  "
+            f"regularization={hilbert_regularization_from_env().__name__}  "
+            f"mask_radius={mask.circular_radius:.2f}\"",
+            flush=True,
+        )
+        image_mesh = al.image_mesh.HilbertSNR(pixels=pixels, edge_pixels=EDGE_PIXELS_TOTAL)
+        image_plane_mesh_grid = image_mesh.image_plane_mesh_grid_from(
+            mask=mask, adapt_data=source_image_raw
+        )
+        galaxy_image_name_dict[SOURCE_KEY] = al.Array2D(
+            values=al.image_mesh.soft_snr_map_from(np.asarray(source_image_raw.array)),
+            mask=source_image_raw.mask,
+        )
+        return (
+            al.AdaptImages(
+                galaxy_name_image_dict=galaxy_image_name_dict,
+                galaxy_name_image_plane_mesh_grid_dict={SOURCE_KEY: image_plane_mesh_grid},
+            ),
+            source_image_raw,
+        )
+
+    if adapt_snr_cap is None:
+        adapt_snr_cap = hilbert_snr_cap_for(source_image_raw)
+
     source_adapt_image = source_image_raw.copy()
     source_adapt_image[source_adapt_image > adapt_snr_cap] = adapt_snr_cap
+    if ADAPT_FLOOR_FRAC > 0.0:
+        # See "__The Adapt Floor__": bound the regularization dynamic range.
+        adapt_floor = ADAPT_FLOOR_FRAC * adapt_snr_cap
+        source_adapt_image[source_adapt_image < adapt_floor] = adapt_floor
     galaxy_image_name_dict[SOURCE_KEY] = source_adapt_image
 
-    return al.AdaptImages(galaxy_name_image_dict=galaxy_image_name_dict), source_image_raw
+    if mesh != "hilbert":
+        return al.AdaptImages(galaxy_name_image_dict=galaxy_image_name_dict), source_image_raw
+
+    if mask is None:
+        raise ValueError("adapt_images_from needs the mask for the Hilbert mesh")
+    pixels = HILBERT_PIXELS_OVERRIDE or al.model_util.hilbert_pixels_from_pixel_scale(
+        mask.pixel_scales[0]
+    )
+    print(
+        f"HILBERT pixels={pixels} (+{EDGE_PIXELS_TOTAL} edge)  weight_power={HILBERT_WEIGHT_POWER}  "
+        f"weight_floor={HILBERT_WEIGHT_FLOOR}  regularization={hilbert_regularization_from_env().__name__}  "
+        f"adapt_snr_cap={adapt_snr_cap:.2f} (brightest {HILBERT_ADAPT_SNR_SATURATE} px)  "
+        f"adapt_floor_frac={ADAPT_FLOOR_FRAC}  "
+        f"mask_radius={mask.circular_radius:.2f}\"",
+        flush=True,
+    )
+    image_mesh = al.image_mesh.Hilbert(
+        pixels=pixels, weight_power=HILBERT_WEIGHT_POWER, weight_floor=HILBERT_WEIGHT_FLOOR
+    )
+    image_plane_mesh_grid = image_mesh.image_plane_mesh_grid_from(
+        mask=mask, adapt_data=source_adapt_image
+    )
+    image_plane_mesh_grid = al.image_mesh.append_with_circle_edge_points(
+        image_plane_mesh_grid=image_plane_mesh_grid,
+        centre=mask.mask_centre,
+        radius=mask.circular_radius + mask.pixel_scale / 2.0,
+        n_points=EDGE_PIXELS_TOTAL,
+    )
+    adapt_images = al.AdaptImages(
+        galaxy_name_image_dict=galaxy_image_name_dict,
+        galaxy_name_image_plane_mesh_grid_dict={SOURCE_KEY: image_plane_mesh_grid},
+    )
+    return adapt_images, source_image_raw
 
 
 def apply_pixelization_over_sampling(
@@ -109,11 +324,39 @@ def apply_pixelization_over_sampling(
     )
 
 
-def pixelization_from(search: int, shape: Tuple[int, int] = RECT_SHAPE) -> af.Model:
+def pixelization_from(
+    search: int,
+    shape: Tuple[int, int] = RECT_SHAPE,
+    mesh: Optional[str] = None,
+    adapt_images: Optional[al.AdaptImages] = None,
+) -> af.Model:
     """
     The `af.Model(al.Pixelization)` of search 1 (density-adapted RTU mesh) or search 2
-    (adapt-image RTU mesh with free `weight_power` / `weight_floor`), both with `AdaptPower`.
+    (adapt-image RTU mesh with free `weight_power` / `weight_floor`), both with `AdaptPower`;
+    or, for the Hilbert mesh, a `Delaunay` of the image-plane mesh grid carried by
+    `adapt_images` with its edge points zeroed, and the split regularization from the
+    environment (see "__The Hilbert Mesh__").
     """
+    mesh = mesh_from_env() if mesh is None else mesh
+    if mesh == "hilbert":
+        if adapt_images is None:
+            raise ValueError("pixelization_from needs the adapt images for the Hilbert mesh")
+        grid = adapt_images.galaxy_name_image_plane_mesh_grid_dict[SOURCE_KEY]
+        # A/B (2026-11-24): PYAUTOLENS_PIX_DELAUNAY_NN=1 uses the Sibson natural-neighbour
+        # interpolant in the pix stages too. Default off: pix stages converge fine on plain
+        # Delaunay (pix2's mass is fixed so the mesh never moves; pix1's mass freedom is the
+        # open question the A/B answers). The mesh class enters the identifier, so the A/B
+        # reruns the whole chain.
+        mesh_cls = al.mesh.Delaunay
+        if os.environ.get("PYAUTOLENS_PIX_DELAUNAY_NN", "0").strip().lower() in ("1", "true", "yes", "on"):
+            from autoarray.inversion.mesh.mesh.delaunay_nn import DelaunayNN
+
+            mesh_cls = DelaunayNN
+        return af.Model(
+            al.Pixelization,
+            mesh=mesh_cls(pixels=grid.shape[0], zeroed_pixels=EDGE_PIXELS_TOTAL),
+            regularization=af.Model(hilbert_regularization_from_env()),
+        )
     mesh_cls = al.mesh.RectangularRTUAdaptDensity if search == 1 else al.mesh.RectangularRTUAdaptImage
     return af.Model(
         al.Pixelization,
@@ -173,7 +416,7 @@ def run_1(
         PIPELINE provides a good mass model.
     n_live, n_batch, f_live, n_like_max
         Nautilus settings; the defaults are the HST project's stability choices (n_batch from
-        `search_util.n_batch()`: 16 on the CPU jobs, 20 on phygpu).
+        `search_util.n_batch()`: 16 on the CPU jobs, per lens on phygpu).
     """
 
     """
@@ -185,7 +428,8 @@ def run_1(
      - The lens galaxy mass is modeled using a total mass distribution [model initialized from the results of the 
      SOURCE LP PIPELINE].
      - The source galaxy's light is a density-adapted rectangular RTU mesh with AdaptPower regularization
-     [regularization parameters free to vary].
+     [regularization parameters free to vary] (or, under PYAUTOLENS_MESH=hilbert, a Delaunay mesh on
+     Hilbert points with a split regularization; see "__The Hilbert Mesh__").
 
     This search improves the lens mass model by modeling the source using a pixelization and computes the adapt
     images that are used in search 2.
@@ -201,7 +445,7 @@ def run_1(
         mass = source_lp_result.instance.galaxies.lens.mass
         shear = source_lp_result.instance.galaxies.lens.shear
 
-    pixelization = pixelization_from(search=1)
+    pixelization = pixelization_from(search=1, adapt_images=analysis.adapt_images)
     if mesh_init is not None:
         pixelization.mesh = mesh_init
     if regularization_init is not None:
@@ -301,14 +545,14 @@ def run_2(
     - The lens galaxy light is modeled using a light profiles [parameters fixed to result of SOURCE LP PIPELINE].
     - The lens galaxy mass is modeled using a total mass distribution [parameters fixed to result of search 1].
     - The source galaxy's light is an adapt-image RTU mesh (free weight_power / weight_floor) with AdaptPower
-    regularization.
+    regularization (or, under PYAUTOLENS_MESH=hilbert, a Delaunay mesh rebuilt from search 1's source).
 
     This search initializes the pixelization's mesh and regularization.
     """
     if n_like_max is None:
         n_like_max = SETUP_N_LIKE_MAX["source_pix_2"] * max(1, n_live // 75)
 
-    pixelization = pixelization_from(search=2)
+    pixelization = pixelization_from(search=2, adapt_images=analysis.adapt_images)
     if mesh is not None:
         pixelization.mesh = mesh
     if regularization is not None:

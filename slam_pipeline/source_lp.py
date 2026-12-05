@@ -6,6 +6,9 @@ from . import search_util
 from typing import Union, Optional, Tuple
 
 
+SOURCE_LP_N_LIVE = 600
+
+
 def run(
     settings_search: af.SettingsSearch,
     analysis: Union[al.AnalysisImaging, al.AnalysisInterferometer],
@@ -16,6 +19,7 @@ def run(
     shear: af.Model(al.mp.ExternalShear) = af.Model(al.mp.ExternalShear),
     source_bulge: Optional[af.Model] = af.Model(al.lp.Sersic),
     source_disk: Optional[af.Model] = None,
+    source_point: Optional[af.Model] = None,
     redshift_lens: float = 0.5,
     redshift_source: float = 1.0,
     mass_centre: Optional[Tuple[float, float]] = None,
@@ -52,6 +56,9 @@ def run(
     source_disk
         The model used to represent the light distribution of the source galaxy's disk (set to
         None to omit a disk).
+    source_point
+        The model used to represent point source emission in the source galaxy, e.g. a lensed
+        AGN core (set to None to omit a point).
     redshift_lens
         The redshift of the lens galaxy fitted, used by the pipeline for converting arc-seconds to kpc, masses to
         solMass, etc.
@@ -99,6 +106,7 @@ def run(
                 redshift=redshift_source,
                 bulge=source_bulge,
                 disk=source_disk,
+                point=source_point,
             ),
         ),
         extra_galaxies=extra_galaxies,
@@ -108,7 +116,7 @@ def run(
     search = search_util.Nautilus(
         name="source_lp[1]",
         **settings_search.search_dict,
-        n_live=200,
+        n_live=SOURCE_LP_N_LIVE,
         n_batch=search_util.n_batch(),
     )
 

@@ -11,7 +11,9 @@ def mge_model_from(
     centre: Tuple[float, float] = (0.0, 0.0),
     centre_fixed: Optional[Tuple[float, float]] = None,
     use_spherical: bool = False,
-    log10_sigma_list = np.linspace(-2, np.log10(3.0), 30)
+    log10_sigma_list = np.linspace(-2, np.log10(3.0), 30),
+    centre_priors: Optional[Tuple[af.Prior, af.Prior]] = None,
+    order_bases: bool = False,
 ) -> af.Collection:
     """
     Construct a Multi-Gaussian Expansion (MGE) for the lens or source galaxy light
@@ -54,7 +56,12 @@ def mge_model_from(
       and the mask radius.
     - Source light Gaussians have widths logarithmically spaced between 0.01" and 1.0".
     - Gaussian centres are free parameters but tied across all components in each
-      basis to reduce dimensionality.
+      basis to reduce dimensionality. `centre_priors` ties this basis to another one's
+      centre priors (the runners tie the lens point component to the lens bulge, 2026-11-03):
+      one lens light centre, so the components cannot drift apart to pick up source light.
+    - `gaussian_per_basis=2` gives two groups of Gaussians with one shared centre and a free
+      ellipticity per group. `order_bases=True` orders the groups by `ell_comps_1`, removing
+      the identical likelihood modes produced by exchanging their labels.
     - This function is a convenience utility: it hides the technical setup of MGE
       composition and provides a ready-to-use lens model for quick experimentation.
     """
@@ -67,7 +74,9 @@ def mge_model_from(
 
     # By defining the centre here, it creates two free parameters that are assigned below to all Gaussians.
 
-    if centre_fixed is not None:
+    if centre_priors is not None:
+        centre_0, centre_1 = centre_priors
+    elif centre_fixed is not None:
         centre_0 = centre[0]
         centre_1 = centre[1]
     elif centre_prior_is_uniform:
@@ -87,6 +96,7 @@ def mge_model_from(
         model_cls = Gaussian
 
     bulge_gaussian_list = []
+    ell_comps_1_list = []
 
     for j in range(gaussian_per_basis):
         # A list of Gaussian model components whose parameters are customized belows.
@@ -108,14 +118,23 @@ def mge_model_from(
                 10 ** log10_sigma_list[i]
             )  # All Gaussian sigmas are fixed to values above.
 
+        if not use_spherical:
+            ell_comps_1_list.append(gaussian_list[0].ell_comps.ell_comps_1)
         bulge_gaussian_list += gaussian_list
 
     # The Basis object groups many light profiles together into a single model component.
 
-    return af.Model(
+    model = af.Model(
         Basis,
         profile_list=bulge_gaussian_list,
     )
+    if order_bases:
+        for j in range(len(ell_comps_1_list) - 1):
+            model.add_assertion(
+                ell_comps_1_list[j] > ell_comps_1_list[j + 1],
+                name=f"mge_basis_{j}_ell_comps_1_gt_basis_{j + 1}",
+            )
+    return model
 
 def hilbert_pixels_from_pixel_scale(pixel_scale: float) -> int:
     """

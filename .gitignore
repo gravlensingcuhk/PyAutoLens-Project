@@ -5,11 +5,41 @@ CLAUDE.md
 __pycache__/
 *.pyc
 *.egg-info/
+.idea/
 phygpu/outputs/*
 phygpu/errors/*
 !phygpu/outputs/.gitkeep
 !phygpu/errors/.gitkeep
-# Never commit a running search's state, only finished archives (phygpu/README.md)
-updated_output/**/*.hdf5
-updated_output/**/*.running/
-updated_output/**/*.replay-*/
+# The RTU-era archives fitted on data/cowls/ (2026-10-26 to 11-02) are no longer tracked (2026-11-02)
+updated_output/
+updated_output_v2/
+updated_output_v3/
+# All output folders are untracked and local-only (2026-11-12). Finished .zip archives are
+# pulled from phygpu by rsync (--include='*.zip' --include='capped_searches.txt'), not via git.
+old_output_all/
+output_sam/
+output_sam_v2/
+output_sam_v3/
+output_sam_v4/
+output_sam_v4_f277/
+output_sam_v5/
+output_sam_v6/
+output_sam_mb*/
+output_sam_v7/
+output_sam_v8/
+output_sam_v9/
+output_sam_v10*/
+output_sam_v11*/
+output_test_as*/
+output_test_stalepos/
+output_test_softwall/
+# The whole figures folder is local-only (2026-11-29): scripts, remade fit panels and one-off plots
+figures/
+# docs/ is local-only session notes (2026-12-04); the global memory store is the record
+docs/
+output_v2/
+output_v3/
+output_wrongps/
+# autofit's root logger file
+root.log
+/AGENTS.md

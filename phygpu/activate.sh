@@ -13,8 +13,8 @@
 #   uv sync --extra gpu
 #   sbatch -J cowls phygpu/multi_run2 COSJ100018+022138 COSJ100024+021749
 #
-# Results land in $PROJECT_ROOT/updated_output with the same layout the HTCondor subhalo stages read
-# (updated_output/<prefix>/<lens>/<search>/<id>.zip) and travel through git (README.md here).
+# Results land in $PROJECT_ROOT/output_sam with the same layout the HTCondor subhalo stages read
+# (output_sam/<prefix>/<lens>/<search>/<id>.zip) and travel through git (README.md here).
 
 export PROJECT_ROOT=${PROJECT_ROOT:-/home/user/lange/phygpu/PyAutoLens-Project}
 export PYAUTOLENS_PROJECT_ROOT=$PROJECT_ROOT   # read by main_runner_J18.py / J24.py
@@ -36,11 +36,12 @@ export VECLIB_MAXIMUM_THREADS=$CPUS_PER_TASK
 export NUMEXPR_NUM_THREADS=$CPUS_PER_TASK
 
 # GPU-side settings read by slam_pipeline/search_util.py (all off / CPU values when unset, which
-# is what the HTCondor CPU jobs get). None of them enters the search identifier.
-export PYAUTOLENS_N_BATCH=${PYAUTOLENS_N_BATCH:-20}          # HST project's GPU batch size
+# is what the HTCondor CPU jobs get). None of them enters the search identifier. The batch size
+# (PYAUTOLENS_N_BATCH) is per lens: the batch scripts set it for each runner from
+# cowls_n_batch_for below.
 export PYAUTOLENS_MIXED_PRECISION=${PYAUTOLENS_MIXED_PRECISION:-1}
 export PYAUTOLENS_SAMPLER_PROCESSES=${PYAUTOLENS_SAMPLER_PROCESSES:-4}   # Nautilus CPU pool, keeps the GPU from idling
-# export PYAUTOLENS_SPARSE_CURVATURE=1                       # not benchmarked on COWLS data; leave off
+export PYAUTOLENS_SPARSE_CURVATURE=${PYAUTOLENS_SPARSE_CURVATURE:-1}  # exact; HST measured 1.8x per call at large meshes (on since 2026-10-30)
 
 export PYAUTO_SKIP_WORKSPACE_VERSION_CHECK=1
 
@@ -49,7 +50,9 @@ export PYAUTO_SKIP_WORKSPACE_VERSION_CHECK=1
 export HDF5_USE_FILE_LOCKING=FALSE
 
 # Headroom on the GPU: XLA's default 0.9 preallocation leaves too little for transient buffers.
-export XLA_PYTHON_CLIENT_MEM_FRACTION=0.85
+# 0.95 (2026-11-14): the runners are alone on the node (--exclusive), so the transient-buffer
+# margin can shrink; the preallocation is what nvidia-smi reports, not the true working set.
+export XLA_PYTHON_CLIENT_MEM_FRACTION=0.95
 
 # Per-job caches, so concurrent tasks on one node cannot collide.
 export NUMBA_CACHE_DIR=${TMPDIR:-/tmp}/numba_cache_${SLURM_JOB_ID:-$$}
@@ -75,11 +78,45 @@ cowls_gpu_log_stop() {
     COWLS_GPU_LOG_PID=
 }
 
-# The runner for a lens: the two runners differ only in filter and pixel scale.
+# The Nautilus / JAX vmap batch for a lens argument `<lens>[:<n>]`: the explicit `:<n>`, else an
+# exported PYAUTOLENS_N_BATCH, else the lens's default here. A source_pix search's GPU memory goes
+# as n_batch x source pixels x the FFT frame (search_util "__Batch Size__"): J18 (419 px frame) ran
+# out of the A6000's 48 GB at 20 x 625 = 12,500 FFTs (job 57684). With the 60 x 60 mesh (3600
+# pixels) J18 starts at 6 (21,600 FFTs); J24's 209 px frame makes each FFT ~4x smaller, so 12. A
+# guess that is too high costs one restart: the runners lower it on an out-of-memory failure
+# (search_util "__Out-Of-Memory Retry__"). The same values serve the Hilbert/Delaunay chains
+# (PYAUTOLENS_MESH=hilbert): 1500 + 30 edge points on J18 and 1250 + 30 on J24, fewer than the
+# 3600 RTU pixels they were set for (checked 2026-11-02; the HST project saw 21 GB at n_batch 8
+# with 1530 points on a 24 GB card, the a/c nodes here have 48 GB).
+# Since 2026-11-02 the datasets are trimmed to the mask plus a PSF half-width (config [dataset]
+# trim_to_mask, data/cowls_sam/): the FFT frame is 180 px on J18 (was 400 on the new stamps, 450 on
+# the old) and 160 px on J24 (was 200 / 240), so these batch sizes now have 3-5x headroom. Raise
+# them once a first job's gpu_*.out shows the memory in use.
+# 2026-11-14: these are the a/c (48 GB A6000) sizes, raised to trial values now that XLA
+# preallocates 0.95; slam_pipeline/search_util.n_batch() scales them by
+# PYAUTOLENS_B_BATCH_SCALE (default 0.5) when it detects an RTX 4090 (b nodes), so the same
+# job runs everywhere and the faster 4090s break even at the smaller batch. The OOM retry
+# (search_util) remains the backstop for a guess that is still too high.
+cowls_n_batch_for() {
+    case "$1" in *:*) echo "${1#*:}"; return ;; esac
+    if [ -n "$PYAUTOLENS_N_BATCH" ]; then echo "$PYAUTOLENS_N_BATCH"; return; fi
+    case "$1" in
+        COSJ100018+022138) echo 16 ;;
+        COSJ100024+021749) echo 16 ;;
+        COSJ095921+020638) echo 12 ;;
+        *_mb) echo 8 ;;   # multi-band: 4 datasets at once (main_runner_mb.py, 2026-11-12)
+        *) echo 20 ;;   # the HST project's GPU batch size
+    esac
+}
+
+# The runner for a lens: the runners differ in filter, pixel scale and lens-light setup.
+# A `<lens>_mb` argument runs the multi-band chain (main_runner_mb.py, 2026-11-12).
 cowls_runner_for() {
     case "$1" in
+        *_mb) echo "$PROJECT_ROOT/main_runner_mb.py" ;;
         COSJ100018+022138) echo "$PROJECT_ROOT/main_runner_J18.py" ;;
         COSJ100024+021749) echo "$PROJECT_ROOT/main_runner_J24.py" ;;
+        COSJ095921+020638) echo "$PROJECT_ROOT/main_runner_J0959.py" ;;
         *) echo "cowls_runner_for: no runner for lens '$1'" >&2; return 1 ;;
     esac
 }
