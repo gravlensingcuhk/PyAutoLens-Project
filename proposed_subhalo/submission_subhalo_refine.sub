@@ -6,7 +6,8 @@
 # per-tile summaries, takes the highest-evidence tile's best-fit subhalo
 # position as a Gaussian centre prior, and refits the whole image plane. The
 # refined log-evidence vs the no-subhalo baseline is the final detection
-# significance (written to final_outputs/subhalo_tiles/<dataset>/<filter>/<mass_tag>/refine.json).
+# significance (written to
+# subhalo_outputs/<dataset>/<filter>/subhalo_tiles/<mass_tag>/refine.json).
 #
 # Testing branch: dataset / filter / prefixes are hardcoded in subhalo_refine.py
 # (J24 / F277W / final_outputs). The one argument is:

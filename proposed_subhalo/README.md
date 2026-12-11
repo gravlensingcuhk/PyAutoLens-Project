@@ -104,15 +104,25 @@ baseline:
 
 ## Output layout
 
+Reads (the finished chain, treated as **read-only**):
+
 ```
-final_outputs/
+final_outputs/<dataset>/<filter>/
+  model_setup_free_source/...    # (not currently loaded)
+  mass_models/<dataset>/<mass_name>/<id>.zip   # the loaded smooth model
+```
+
+Writes (everything the subhalo pipeline produces):
+
+```
+subhalo_outputs/<dataset>/<filter>/
   subhalo/
     <dataset>_subhalo_baseline_<tag>/subhalo_base/...      # one shared baseline
     <dataset>_subhalo_tile_<tag>_000/subhalo_tile_000/...  # per-tile fits
     ...
     <dataset>_subhalo_tile_<tag>_015/subhalo_tile_015/...
     <dataset>_subhalo_refine_<tag>/subhalo_refine/...      # final whole-frame fit
-  subhalo_tiles/<dataset>/<filter>/<tag>/
+  subhalo_tiles/<tag>/
     tile_000.json ... tile_015.json                    # per-tile summaries
     delta_log_evidence.csv                             # written by combine_tiles.py
     best_fit_mass_at_200.csv
@@ -121,6 +131,13 @@ final_outputs/
     best_fit_scale_radius.csv
     refine.json                                        # final detection (subhalo_refine.py)
 ```
+
+`final_outputs/` is never written to — it stays a clean mirror of the finished
+SLaM chains.
+
+The repo root is derived from each script's own location
+(`path.dirname(path.dirname(path.abspath(__file__)))`), so nothing depends on a
+hard-coded cluster path — run from anywhere against any checkout.
 
 ## Tile numbering
 

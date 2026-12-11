@@ -51,11 +51,11 @@ from slam_pipeline.subhalo.loaders import load_search_output, log_evidence_of
 # ---------------------------------------------------------------------------
 # Paths (identical layout to the main_runner_*.py scripts)
 # ---------------------------------------------------------------------------
-cosma_path = path.join(path.sep, "users", "wing-yan.chan", "PyAutoLens-Project")
+# Repo root = the parent of this script's proposed_subhalo/ directory, so the
+# scripts run locally (or on any cluster checkout) without a hard-coded path.
+cosma_path = path.dirname(path.dirname(path.abspath(__file__)))
 workspace_path = cosma_path
-output_path = path.join(cosma_path, "final_outputs")
 config_path = path.join(cosma_path, "config")
-conf.instance.push(new_path=config_path, output_path=output_path)
 data_path = path.join(workspace_path, "data", "cowls_sam")
 
 use_jax = True
@@ -65,6 +65,13 @@ use_jax = True
 # ---------------------------------------------------------------------------
 dataset_name = "COSJ100024+021749"
 filt = "F277W"
+# Chain outputs (READ-ONLY input) live per lens + filter:
+# final_outputs/<dataset>/<filt>/<prefix>/. The baseline search WRITES under
+# subhalo_outputs/<dataset>/<filt>/ instead, so final_outputs/ stays a clean
+# mirror of the finished chains.
+CHAIN_OUTPUT_PATH = path.join(cosma_path, "final_outputs", dataset_name, filt)
+output_path = path.join(cosma_path, "subhalo_outputs", dataset_name, filt)
+conf.instance.push(new_path=config_path, output_path=output_path)
 mass_prefix = "mass_models"
 # Smooth mass model the detection builds on (mass_EPL is fit first, then
 # mass_multipole with m=3,4 multipoles). The baseline MUST match the mass model
@@ -155,7 +162,7 @@ mass_analysis = al.AnalysisImaging(
     positions_likelihood_list=[al.PositionsLH(threshold=0.2, positions=p) for p in positions],
 )
 mass_result = load_result(
-    output_path=output_path,
+    output_path=CHAIN_OUTPUT_PATH,
     path_prefix=mass_prefix,
     unique_tag=dataset_name,
     name=mass_name,

@@ -4,9 +4,10 @@ Subhalo Detection Runner (one job per image-plane tile)
 
 This is the efficient "load-from-output" mode. It does **not** re-run the
 source -> light -> mass SLaM chain. Your submitted ``main_runner_*.py`` jobs
-(and ``prepare_subhalo_baseline.py``) already wrote those results to
-``final_outputs/``; this script loads them back via the Aggregator and runs only the
-single subhalo tile it is responsible for.
+already wrote those results to ``final_outputs/`` (read-only input); the
+no-subhalo baseline from ``prepare_subhalo_baseline.py`` and everything this
+script writes live under ``subhalo_outputs/``. This script loads both back via
+the Aggregator and runs only the single subhalo tile it is responsible for.
 
 Launch 16 independent jobs, one per tile, e.g.:
 
@@ -28,7 +29,8 @@ argv[2]  mass   search name (optional, default "mass_EPL";
                             scans never collide.)
 
 Each job writes its own result under a tile-specific ``unique_tag`` and a small
-summary JSON under ``final_outputs/subhalo_tiles/<dataset>/<filter>/<mass_tag>/tile_###.json``.
+summary JSON under
+``subhalo_outputs/<dataset>/<filter>/subhalo_tiles/<mass_tag>/tile_###.json``.
 After all 16 finish, run ``combine_tiles.py`` to assemble the delta-log-evidence
 map.
 """
@@ -57,11 +59,11 @@ from slam_pipeline.subhalo.loaders import (
 # ---------------------------------------------------------------------------
 # Paths (identical layout to the main_runner_*.py scripts)
 # ---------------------------------------------------------------------------
-cosma_path = path.join(path.sep, "users", "wing-yan.chan", "PyAutoLens-Project")
+# Repo root = the parent of this script's proposed_subhalo/ directory, so the
+# scripts run locally (or on any cluster checkout) without a hard-coded path.
+cosma_path = path.dirname(path.dirname(path.abspath(__file__)))
 workspace_path = cosma_path
-output_path = path.join(cosma_path, "final_outputs")
 config_path = path.join(cosma_path, "config")
-conf.instance.push(new_path=config_path, output_path=output_path)
 data_path = path.join(workspace_path, "data", "cowls_sam")
 
 use_jax = True
@@ -72,6 +74,14 @@ use_jax = True
 # ---------------------------------------------------------------------------
 dataset_name = "COSJ100024+021749"
 filt = "F277W"
+
+# Chain outputs (READ-ONLY input) live per lens + filter:
+# final_outputs/<dataset>/<filt>/<prefix>/. All subhalo searches and tile
+# summaries WRITE under subhalo_outputs/<dataset>/<filt>/ instead, so
+# final_outputs/ stays a clean mirror of the finished chains.
+CHAIN_OUTPUT_PATH = path.join(cosma_path, "final_outputs", dataset_name, filt)
+output_path = path.join(cosma_path, "subhalo_outputs", dataset_name, filt)
+conf.instance.push(new_path=config_path, output_path=output_path)
 
 tile_index = int(sys.argv[1])
 
@@ -192,13 +202,13 @@ mass_analysis = al.AnalysisImaging(
     positions_likelihood_list=[al.PositionsLH(threshold=0.2, positions=p) for p in positions],
 )
 mass_result = load_result(
-    output_path=output_path,
+    output_path=CHAIN_OUTPUT_PATH,
     path_prefix=MASS_PREFIX,
     unique_tag=dataset_name,
     name=MASS_NAME,
     analysis=mass_analysis,
 )
-print(f"Loaded {MASS_NAME} result from {output_path}.")
+print(f"Loaded {MASS_NAME} result from {CHAIN_OUTPUT_PATH}.")
 
 # The analysis every subhalo-stage fit (baseline + tiles) runs with: adapt
 # images from the mass-stage result, hand-marked positions with the main
@@ -323,7 +333,7 @@ tile_result = tiling.subhalo_tile(
 # ---------------------------------------------------------------------------
 # Summary: write one JSON per tile so combine_tiles.py can build the map.
 # ---------------------------------------------------------------------------
-summary_dir = path.join(output_path, "subhalo_tiles", dataset_name, filt, MASS_TAG)
+summary_dir = path.join(output_path, "subhalo_tiles", MASS_TAG)
 os.makedirs(summary_dir, exist_ok=True)
 
 tile_log_evidence = float(tile_result.samples.log_evidence)

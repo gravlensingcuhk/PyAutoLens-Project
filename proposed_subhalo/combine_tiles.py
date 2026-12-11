@@ -9,7 +9,7 @@ single delta-log-evidence map over the image plane.
 
 Testing branch: dataset and filter are HARDCODED below (J24 / F277W).
 
-Reads ``final_outputs/subhalo_tiles/<dataset>/<filter>/<mass_tag>/tile_###.json``,
+Reads ``subhalo_outputs/<dataset>/<filter>/subhalo_tiles/<mass_tag>/tile_###.json``,
 prints the ``n x n`` maps of delta-log-evidence and best-fit subhalo mass/centre,
 flags any missing tiles, and saves a CSV.
 
@@ -31,9 +31,10 @@ def main():
     mass_name = str(sys.argv[1]) if len(sys.argv) > 1 else "mass_EPL"
     mass_tag = mass_name.replace("mass_", "")
 
-    cosma_path = path.join(path.sep, "users", "wing-yan.chan", "PyAutoLens-Project")
-    output_path = path.join(cosma_path, "final_outputs")
-    summary_dir = path.join(output_path, "subhalo_tiles", dataset_name, filt, mass_tag)
+    # Repo root = the parent of this script's proposed_subhalo/ directory.
+    cosma_path = path.dirname(path.dirname(path.abspath(__file__)))
+    output_path = path.join(cosma_path, "subhalo_outputs", dataset_name, filt)
+    summary_dir = path.join(output_path, "subhalo_tiles", mass_tag)
 
     files = sorted(
         f for f in os.listdir(summary_dir)
