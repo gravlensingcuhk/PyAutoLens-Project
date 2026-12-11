@@ -23,12 +23,24 @@ Layout / row-major order used here:
             index = iy * n + ix
 """
 
-from typing import Dict, List
+import logging
+from typing import Dict, List, Optional
 
 import numpy as np
 
 import autofit as af
 import autolens as al
+
+logger = logging.getLogger(__name__)
+
+# Positions-penalty constants, mirroring the main pipeline
+# (slam_pipeline/positions_util.py + main_runner_J24.py): the threshold is
+# FACTOR x the previous result's source-plane scatter on the HAND-MARKED
+# positions, floored at MINIMUM_THRESHOLD and capped at MAXIMUM_THRESHOLD.
+# The cap matches main_runner_J24.py (positions_threshold_max = 0.15).
+POSITIONS_FACTOR = 3.0
+POSITIONS_MINIMUM_THRESHOLD = 0.075
+POSITIONS_MAXIMUM_THRESHOLD = 0.15
 
 
 def make_tiles(
@@ -112,27 +124,89 @@ def _lens_model_from(
     return lens
 
 
+def positions_likelihood_list_from(
+    mass_result,
+    positions: Optional[List[al.Grid2DIrregular]],
+    factor: float = POSITIONS_FACTOR,
+    minimum_threshold: float = POSITIONS_MINIMUM_THRESHOLD,
+    maximum_threshold: Optional[float] = POSITIONS_MAXIMUM_THRESHOLD,
+) -> List[al.PositionsLH]:
+    """
+    The ``positions_likelihood_list`` for a subhalo-stage fit, mirroring the
+    main pipeline (``slam_pipeline.positions_util.positions_likelihood_list_from``,
+    reimplemented here because this directory is self-contained):
+
+    - one ``PositionsLH`` per hand-marked position SET (``positions.json``;
+      the marks are observations, never re-derived by ray-tracing the previous
+      result's source centre, which is what undermagnified the old chains);
+    - each threshold is ``factor`` x ``mass_result``'s source-plane scatter on
+      that set, floored at ``minimum_threshold`` and capped at
+      ``maximum_threshold``;
+    - a set whose penalty cannot be built (fewer than two finite positions) is
+      dropped with a warning, as in the main runners;
+    - with no marked positions, falls back to the stock solved-positions
+      penalty from ``mass_result``.
+    """
+    if not positions:
+        return [
+            mass_result.positions_likelihood_from(
+                factor=factor,
+                minimum_threshold=minimum_threshold,
+                maximum_threshold=maximum_threshold,
+            )
+        ]
+
+    positions_lh_list = []
+    for positions_set in positions:
+        try:
+            threshold = mass_result.positions_threshold_from(
+                factor=factor,
+                minimum_threshold=minimum_threshold,
+                maximum_threshold=maximum_threshold,
+                positions=positions_set,
+            )
+            if maximum_threshold is not None:
+                threshold = min(threshold, maximum_threshold)
+            positions_lh = al.PositionsLH(
+                positions=positions_set, threshold=threshold
+            )
+        except al.exc.PositionsException as e:
+            logger.warning(f"Position penalty dropped: {e}")
+            continue
+        if positions_lh is not None:
+            positions_lh_list.append(positions_lh)
+    return positions_lh_list
+
+
 def analysis_from(
     dataset,
-    source_pix_result_1,
     mass_result,
+    positions: Optional[List[al.Grid2DIrregular]] = None,
+    maximum_threshold: Optional[float] = POSITIONS_MAXIMUM_THRESHOLD,
 ) -> al.AnalysisImaging:
     """
-    Build the ``AnalysisImaging`` for a (no-)subhalo fit, mirroring
-    ``detect.subhalo_grid_search``: adapt images from source_pix[1], positions
-    likelihood from the mass result (factor 3.0, threshold 0.2").
+    Build the ``AnalysisImaging`` for a (no-)subhalo fit.
+
+    Adapt images come from the MASS-STAGE result (not source_pix[1]): the mass
+    stage is the model the subhalo fits are chained from, so the mesh /
+    regularization weights and the chained source priors stay consistent with
+    each other. The positions penalty uses the hand-marked positions with the
+    main pipeline's chained-threshold flow (see
+    ``positions_likelihood_list_from``).
     """
     galaxy_image_name_dict = al.galaxy_name_image_dict_via_result_from(
-        result=source_pix_result_1
+        result=mass_result
     )
     adapt_images = al.AdaptImages(galaxy_name_image_dict=galaxy_image_name_dict)
 
     return al.AnalysisImaging(
         dataset=dataset,
         adapt_images=adapt_images,
-        positions_likelihood_list=[
-            mass_result.positions_likelihood_from(factor=3.0, minimum_threshold=0.2)
-        ],
+        positions_likelihood_list=positions_likelihood_list_from(
+            mass_result=mass_result,
+            positions=positions,
+            maximum_threshold=maximum_threshold,
+        ),
     )
 
 
@@ -158,7 +232,6 @@ def scale_radius_arcsec_limits_from_kpc(
 def subhalo_tile(
     settings_search: af.SettingsSearch,
     dataset,
-    source_pix_result_1: af.Result,
     mass_result: af.Result,
     subhalo_no_subhalo_result: af.Result,
     subhalo_no_subhalo_settings_dict: dict,
@@ -166,6 +239,7 @@ def subhalo_tile(
     subhalo_mass: af.Model,
     kappa_s_limits: list = [1e-4, 1.0],
     scale_radius_kpc_limits: list = [1e-3, 10.0],
+    positions: Optional[List[al.Grid2DIrregular]] = None,
     n_live: int = 200,
     n_batch: int = 20,
 ) -> af.Result:
@@ -180,8 +254,8 @@ def subhalo_tile(
 
     analysis = analysis_from(
         dataset=dataset,
-        source_pix_result_1=source_pix_result_1,
         mass_result=mass_result,
+        positions=positions,
     )
 
     # --- Subhalo galaxy with an NFW mass profile ------------------------
@@ -237,7 +311,6 @@ def subhalo_tile(
 def subhalo_refine(
     settings_search: af.SettingsSearch,
     dataset,
-    source_pix_result_1: af.Result,
     mass_result: af.Result,
     subhalo_no_subhalo_result: af.Result,
     winning_tile_result: af.Result,
@@ -245,6 +318,7 @@ def subhalo_refine(
     kappa_s_limits: list = [1e-4, 1.0],
     scale_radius_kpc_limits: list = [1e-3, 10.0],
     centre_sigma_scale: float = 1.0,
+    positions: Optional[List[al.Grid2DIrregular]] = None,
     n_live: int = 600,
     n_batch: int = 16,
 ) -> af.Result:
@@ -279,8 +353,8 @@ def subhalo_refine(
 
     analysis = analysis_from(
         dataset=dataset,
-        source_pix_result_1=source_pix_result_1,
         mass_result=mass_result,
+        positions=positions,
     )
 
     # Subhalo galaxy: NFWSph sampled in (kappa_s, r_s), centre a Gaussian seeded

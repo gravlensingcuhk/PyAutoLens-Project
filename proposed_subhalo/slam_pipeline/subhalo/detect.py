@@ -80,7 +80,7 @@ This establishes a Bayesian evidence baseline for model comparison with the fits
 def subhalo_no_subhalo(
     settings_search: af.SettingsSearch,
     dataset,
-    source_pix_result_1: af.Result,
+    analysis: al.AnalysisImaging,
     mass_result: af.Result,
     n_batch: int = 20,
     use_chained_model: bool = False,
@@ -89,19 +89,10 @@ def subhalo_no_subhalo(
 
 ) -> af.Result:
 
-    galaxy_image_name_dict = al.galaxy_name_image_dict_via_result_from(
-        result=source_pix_result_1
-    )
-
-    adapt_images = al.AdaptImages(galaxy_name_image_dict=galaxy_image_name_dict)
-
-    analysis = al.AnalysisImaging(
-        dataset=dataset,
-        adapt_images=adapt_images,
-        positions_likelihood_list=[
-            mass_result.positions_likelihood_from(factor=3.0, minimum_threshold=0.2)
-        ],
-    )
+    # The analysis is built by the caller via ``tiling.analysis_from`` so the
+    # baseline uses the IDENTICAL analysis construction as every tile fit
+    # (adapt images from the mass-stage result, hand-marked positions with the
+    # main pipeline's chained-threshold flow).
 
     source = al.util.chaining.source_from(result=mass_result)
 

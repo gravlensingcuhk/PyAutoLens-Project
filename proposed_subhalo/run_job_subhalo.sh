@@ -18,12 +18,9 @@ export NUMEXPR_NUM_THREADS=$CPUS_PER_TASK
 export OMP_NUM_THREADS=$CPUS_PER_TASK
 export VECLIB_MAXIMUM_THREADS=$CPUS_PER_TASK
 
-# $1 = dataset name, $2 = tile index, $3 = filter (optional),
-# $4 = source path_prefix (optional), $5 = mass path_prefix (optional)
-DATASET="$1"
-TILE_INDEX="$2"
-FILT="${3:-F444W}"
-SRC_PREFIX="${4:-model_setup_free_source}"
-MASS_PREFIX="${5:-mass_models}"
+# Dataset / filter / prefixes are hardcoded in main_subhalo.py (testing branch).
+# $1 = tile index, $2 = mass search name (optional, mass_EPL or mass_multipole)
+TILE_INDEX="$1"
+MASS_NAME="${2:-mass_EPL}"
 
-exec uv run python main_subhalo.py "$DATASET" "$TILE_INDEX" "$FILT" "$SRC_PREFIX" "$MASS_PREFIX"
+exec uv run python main_subhalo.py "$TILE_INDEX" "$MASS_NAME"

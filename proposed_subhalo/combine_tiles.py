@@ -5,11 +5,16 @@ Combine Subhalo Tile Results
 Assemble the per-tile summary JSONs (written by ``main_subhalo.py``) into a
 single delta-log-evidence map over the image plane.
 
-    python combine_tiles.py COSJ100024+021749 F444W
+    python combine_tiles.py [mass_name]
 
-Reads ``output_sam_v2/subhalo_tiles/<dataset>/<filter>/tile_###.json``, prints the
-``n x n`` maps of delta-log-evidence and best-fit subhalo mass/centre, flags
-any missing tiles, and saves a CSV.
+Testing branch: dataset and filter are HARDCODED below (J24 / F277W).
+
+Reads ``final_outputs/subhalo_tiles/<dataset>/<filter>/<mass_tag>/tile_###.json``,
+prints the ``n x n`` maps of delta-log-evidence and best-fit subhalo mass/centre,
+flags any missing tiles, and saves a CSV.
+
+argv[1]  mass search name (optional, default "mass_EPL"; must match the
+         name the tile jobs ran with, e.g. "mass_multipole")
 """
 
 import json
@@ -21,14 +26,19 @@ import numpy as np
 
 
 def main():
-    dataset_name = str(sys.argv[1])
-    filt = str(sys.argv[2]) if len(sys.argv) > 2 else "F444W"
+    dataset_name = "COSJ100024+021749"
+    filt = "F277W"
+    mass_name = str(sys.argv[1]) if len(sys.argv) > 1 else "mass_EPL"
+    mass_tag = mass_name.replace("mass_", "")
 
     cosma_path = path.join(path.sep, "users", "wing-yan.chan", "PyAutoLens-Project")
-    output_path = path.join(cosma_path, "output_sam_v2")
-    summary_dir = path.join(output_path, "subhalo_tiles", dataset_name, filt)
+    output_path = path.join(cosma_path, "final_outputs")
+    summary_dir = path.join(output_path, "subhalo_tiles", dataset_name, filt, mass_tag)
 
-    files = sorted(f for f in os.listdir(summary_dir) if f.endswith(".json"))
+    files = sorted(
+        f for f in os.listdir(summary_dir)
+        if f.startswith("tile_") and f.endswith(".json")
+    )
     if not files:
         raise FileNotFoundError(f"No tile JSONs found in {summary_dir}")
 
@@ -63,7 +73,7 @@ def main():
 
     baseline = records[0]["log_evidence_no_subhalo"]
 
-    print(f"\nDelta log-evidence map ({dataset_name}, {filt})  [rows=y, cols=x]")
+    print(f"\nDelta log-evidence map ({dataset_name}, {filt}, {mass_name})  [rows=y, cols=x]")
     print(np.round(delta, 2))
     print("\nBest-fit subhalo M_200 (Msun) per tile:")
     print(np.array2string(mass_at_200, formatter={"float_kind": lambda v: f"{v:.2e}"}))

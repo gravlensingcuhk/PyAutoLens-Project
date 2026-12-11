@@ -5,25 +5,31 @@ Subhalo Detection Runner (one job per image-plane tile)
 This is the efficient "load-from-output" mode. It does **not** re-run the
 source -> light -> mass SLaM chain. Your submitted ``main_runner_*.py`` jobs
 (and ``prepare_subhalo_baseline.py``) already wrote those results to
-``output_sam_v2/``; this script loads them back via the Aggregator and runs only the
+``final_outputs/``; this script loads them back via the Aggregator and runs only the
 single subhalo tile it is responsible for.
 
 Launch 16 independent jobs, one per tile, e.g.:
 
-    python main_subhalo.py COSJ100024+021749 0 F444W
-    python main_subhalo.py COSJ100024+021749 1 F444W
+    python main_subhalo.py 0
+    python main_subhalo.py 1
     ...
-    python main_subhalo.py COSJ100024+021749 15 F444W
+    python main_subhalo.py 15
+
+Testing branch: dataset, filter and the path_prefixes are HARDCODED below
+(J24 / F277W / final_outputs). The only command-line inputs are:
 
 Arguments
 ---------
-argv[1]  dataset name   (e.g. "COSJ100024+021749")
-argv[2]  tile index     0 .. (NUMBER_OF_TILES**2 - 1)
-argv[3]  filter         (optional, default "F444W")
+argv[1]  tile index         0 .. (NUMBER_OF_TILES**2 - 1)
+argv[2]  mass   search name (optional, default "mass_EPL";
+                            pass "mass_multipole" to detect on the PowerLaw +
+                            multipoles model instead. The name is folded into
+                            all unique_tags / summary dirs so EPL and multipole
+                            scans never collide.)
 
 Each job writes its own result under a tile-specific ``unique_tag`` and a small
-summary JSON under ``output_sam_v2/subhalo_tiles/<dataset>/tile_###.json``. After all
-16 finish, run ``combine_tiles.py <dataset>`` to assemble the delta-log-evidence
+summary JSON under ``final_outputs/subhalo_tiles/<dataset>/<filter>/<mass_tag>/tile_###.json``.
+After all 16 finish, run ``combine_tiles.py`` to assemble the delta-log-evidence
 map.
 """
 
@@ -53,7 +59,7 @@ from slam_pipeline.subhalo.loaders import (
 # ---------------------------------------------------------------------------
 cosma_path = path.join(path.sep, "users", "wing-yan.chan", "PyAutoLens-Project")
 workspace_path = cosma_path
-output_path = path.join(cosma_path, "output_sam_v2")
+output_path = path.join(cosma_path, "final_outputs")
 config_path = path.join(cosma_path, "config")
 conf.instance.push(new_path=config_path, output_path=output_path)
 data_path = path.join(workspace_path, "data", "cowls_sam")
@@ -62,41 +68,26 @@ use_jax = True
 
 
 # ---------------------------------------------------------------------------
-# Command-line arguments
+# Hardcoded target (testing branch) + command-line arguments
 # ---------------------------------------------------------------------------
-dataset_name = str(sys.argv[1])
-tile_index = int(sys.argv[2])
-filt = str(sys.argv[3]) if len(sys.argv) > 3 else "F444W"
+dataset_name = "COSJ100024+021749"
+filt = "F277W"
 
+tile_index = int(sys.argv[1])
 
-# ---------------------------------------------------------------------------
-# Subhalo scan configuration  <-- TUNE HERE
-# ---------------------------------------------------------------------------
-GRID_DIMENSION_ARCSEC = 3.0        # search region is +- this many arcsec
-NUMBER_OF_TILES = 4                # tiles per side -> 4x4 = 16 jobs
-# NFWSph is sampled DIRECTLY in (kappa_s, scale_radius) with independent
-# log-uniform priors, matching Amvrosiadis et al.: -4 < log10(kappa_s) < 0 and
-# -3 < log10(r_s/kpc) < 1. Concentration is free (derived post-hoc from kappa_s
-# & r_s, NOT tied to a mass-concentration relation); M_200 & c are recorded in
-# the JSON via the profile's cosmology methods. r_s limits are in kpc and are
-# converted to arcsec at the lens redshift inside tiling.py.
-SUBHALO_KAPPA_S_LIMITS = [1e-4, 1.0]          # log-uniform: -4 < log10(kappa_s) < 0
-SUBHALO_SCALE_RADIUS_KPC_LIMITS = [1e-3, 10.0]  # log-uniform: -3 < log10(r_s/kpc) < 1
-N_LIVE = 200                       # nautilus live points per tile
-N_BATCH = 16                       # match request_cpus: one full JAX vmap wave over 16 cores
-
-# path_prefixes where the already-finished chain lives.
-# main_runner_J24.py -> source: "model_setup_free_source", mass: "mass_models".
-# main_runner_J18.py -> source: "model_setup_free_source_weight_3" (or _4), mass: "mass_models".
-# Override via argv[4]/argv[5] if needed.
-SOURCE_PREFIX = str(sys.argv[4]) if len(sys.argv) > 4 else "model_setup_free_source"
-MASS_PREFIX = str(sys.argv[5]) if len(sys.argv) > 5 else "mass_models"
+# path_prefix where the already-finished chain's mass stages live.
+MASS_PREFIX = "mass_models"
 # The base smooth mass model for subhalo detection. The main runners fit BOTH
 # "mass_EPL" (PowerLaw) and, after it, "mass_multipole" (PowerLaw + m=3,4
-# multipoles) under MASS_PREFIX. Subhalo detection must build on the final, most
-# complete smooth model so residuals are not just smooth-mass inadequacy, so we
-# load "mass_multipole" (the last search the chain runs).
-MASS_NAME = str(sys.argv[6]) if len(sys.argv) > 6 else "mass_multipole"
+# multipoles) under MASS_PREFIX. Default is "mass_EPL"; pass "mass_multipole"
+# to build detection on the final, most complete smooth model instead (so
+# residuals are not just smooth-mass inadequacy).
+MASS_NAME = str(sys.argv[2]) if len(sys.argv) > 2 else "mass_EPL"
+# Short tag ("multipole" / "EPL") folded into every unique_tag and the summary
+# dir, so an EPL-based scan and a multipole-based scan never collide on disk
+# (a baseline fit on one mass model must never be loaded for tiles built on
+# the other).
+MASS_TAG = MASS_NAME.replace("mass_", "")
 
 # Pixel scale + PSF per filter. CHECK these against your data reduction.
 FILTER_PIXEL_SCALES = {
@@ -108,17 +99,7 @@ FILTER_PIXEL_SCALES = {
 PSF_FILENAME = "psf.fits"  # the reduction's STPSF kernel (data/cowls_sam/README.md); psf95pc.fits existed only in data/cowls/
 
 
-# Build the tile we are responsible for.
-tiles = tiling.make_tiles(
-    grid_dimension_arcsec=GRID_DIMENSION_ARCSEC,
-    number_of_tiles=NUMBER_OF_TILES,
-)
-tile = tiles[tile_index]
-print(
-    f"RUNNING Dataset: {dataset_name}, Filter: {filt}, Tile {tile_index} "
-    f"(iy={tile['iy']}, ix={tile['ix']}; "
-    f"y [{tile['y0']:.2f},{tile['y1']:.2f}], x [{tile['x0']:.2f},{tile['x1']:.2f}])"
-)
+
 
 
 # ---------------------------------------------------------------------------
@@ -168,31 +149,47 @@ over_sample_size = al.util.over_sample.over_sample_size_via_radial_bins_from(
 dataset = dataset.apply_over_sampling(over_sample_size_lp=over_sample_size)
 dataset = dataset.apply_sparse_operator_cpu()
 
+# ---------------------------------------------------------------------------
+# Subhalo scan configuration  <-- TUNE HERE
+# ---------------------------------------------------------------------------
+GRID_DIMENSION_ARCSEC = np.round(2*mask_radius)        # search region is +- this many arcsec
+NUMBER_OF_TILES = 4                # tiles per side -> 4x4 = 16 jobs
+# NFWSph is sampled DIRECTLY in (kappa_s, scale_radius) with independent
+# log-uniform priors, matching Amvrosiadis et al.: -4 < log10(kappa_s) < 0 and
+# -3 < log10(r_s/kpc) < 1. Concentration is free (derived post-hoc from kappa_s
+# & r_s, NOT tied to a mass-concentration relation); M_200 & c are recorded in
+# the JSON via the profile's cosmology methods. r_s limits are in kpc and are
+# converted to arcsec at the lens redshift inside tiling.py.
+SUBHALO_KAPPA_S_LIMITS = [1e-4, 1.0]          # log-uniform: -4 < log10(kappa_s) < 0
+SUBHALO_SCALE_RADIUS_KPC_LIMITS = [1e-3, 10.0]  # log-uniform: -3 < log10(r_s/kpc) < 1
+N_LIVE = 200                       # nautilus live points per tile
+N_BATCH = 16                       # match request_cpus: one full JAX vmap wave over 16 cores
+
+# Build the tile we are responsible for.
+tiles = tiling.make_tiles(
+    grid_dimension_arcsec=GRID_DIMENSION_ARCSEC,
+    number_of_tiles=NUMBER_OF_TILES,
+)
+tile = tiles[tile_index]
+print(
+    f"RUNNING Dataset: {dataset_name}, Filter: {filt}, Tile {tile_index} "
+    f"(iy={tile['iy']}, ix={tile['ix']}; "
+    f"y [{tile['y0']:.2f},{tile['y1']:.2f}], x [{tile['x0']:.2f},{tile['x1']:.2f}]) "
+    f"on mass model {MASS_NAME}"
+)
 
 # ---------------------------------------------------------------------------
-# Load the COMPLETED chain results from output_sam_v2/ (the chain is NOT re-run).
+# Load the COMPLETED mass-stage result (the chain is NOT re-run).
+#
+# source_pix[1] is NOT loaded: the fits take their source model, adapt images
+# AND positions threshold from the mass result (tiling.analysis_from mirrors
+# the main pipeline's positions flow: hand-marked sets, threshold = 3x the
+# mass result's scatter on the marks, floored 0.075, capped 0.15).
 # ---------------------------------------------------------------------------
-# source_pix[1] -- full Result (needed for positions_likelihood_from + adapt images)
-source_analysis = al.AnalysisImaging(
-    dataset=dataset,
-    use_jax=use_jax,
-    positions_likelihood_list=[al.PositionsLH(threshold=0.2, positions=p) for p in positions],
-)
-source_pix_result_1 = load_result(
-    output_path=output_path,
-    path_prefix=SOURCE_PREFIX,
-    unique_tag=dataset_name,
-    name="source_pix[1]",
-    analysis=source_analysis,
-)
-
-# mass_multipole -- full Result (the base lens model for subhalo detection)
 mass_analysis = al.AnalysisImaging(
     dataset=dataset,
     use_jax=use_jax,
-    positions_likelihood_list=[
-        source_pix_result_1.positions_likelihood_from(factor=3.0, minimum_threshold=0.2)
-    ],
+    positions_likelihood_list=[al.PositionsLH(threshold=0.2, positions=p) for p in positions],
 )
 mass_result = load_result(
     output_path=output_path,
@@ -201,7 +198,16 @@ mass_result = load_result(
     name=MASS_NAME,
     analysis=mass_analysis,
 )
-print(f"Loaded source_pix[1] and {MASS_NAME} results from output_sam_v2/.")
+print(f"Loaded {MASS_NAME} result from {output_path}.")
+
+# The analysis every subhalo-stage fit (baseline + tiles) runs with: adapt
+# images from the mass-stage result, hand-marked positions with the main
+# pipeline's chained-threshold flow.
+subhalo_analysis = tiling.analysis_from(
+    dataset=dataset,
+    mass_result=mass_result,
+    positions=positions,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +218,7 @@ print(f"Loaded source_pix[1] and {MASS_NAME} results from output_sam_v2/.")
 # tile starts, wait for it (rather than 16 jobs racing to fit the same
 # baseline). If it never appears, fall back to fitting it here.
 # ---------------------------------------------------------------------------
-baseline_unique_tag = f"{dataset_name}_subhalo_baseline"
+baseline_unique_tag = f"{dataset_name}_subhalo_baseline_{MASS_TAG}"
 BASELINE_WAIT_TIMEOUT_S = 6 * 3600  # 6 h; raise if your baseline takes longer
 BASELINE_POLL_S = 60
 
@@ -258,7 +264,7 @@ if not _baseline_completed():
     detect.subhalo_no_subhalo(
         settings_search=settings_baseline,
         dataset=dataset,
-        source_pix_result_1=source_pix_result_1,
+        analysis=subhalo_analysis,
         mass_result=mass_result,
         n_batch=N_BATCH,
         use_chained_model=False,
@@ -267,17 +273,12 @@ if not _baseline_completed():
     )
 
 # Load the (now complete) baseline as a full Result.
-baseline_analysis = tiling.analysis_from(
-    dataset=dataset,
-    source_pix_result_1=source_pix_result_1,
-    mass_result=mass_result,
-)
 subhalo_no_subhalo_result = load_result(
     output_path=output_path,
     path_prefix="subhalo",
     unique_tag=baseline_unique_tag,
     name="subhalo_base",
-    analysis=baseline_analysis,
+    analysis=subhalo_analysis,
 )
 subhalo_no_subhalo_settings_dict = {
     "chaining": False,
@@ -291,7 +292,7 @@ print(f"Loaded no-subhalo baseline; log_evidence = {baseline_log_evidence:.4f}")
 # ---------------------------------------------------------------------------
 # SUBHALO TILE FIT: the only Nautilus run this job performs.
 # ---------------------------------------------------------------------------
-tile_unique_tag = f"{dataset_name}_subhalo_tile_{tile_index:03d}"
+tile_unique_tag = f"{dataset_name}_subhalo_tile_{MASS_TAG}_{tile_index:03d}"
 
 settings_search = af.SettingsSearch(
     path_prefix="subhalo",
@@ -306,7 +307,6 @@ subhalo_mass = af.Model(al.mp.NFWSph)
 tile_result = tiling.subhalo_tile(
     settings_search=settings_search,
     dataset=dataset,
-    source_pix_result_1=source_pix_result_1,
     mass_result=mass_result,
     subhalo_no_subhalo_result=subhalo_no_subhalo_result,
     subhalo_no_subhalo_settings_dict=subhalo_no_subhalo_settings_dict,
@@ -314,6 +314,7 @@ tile_result = tiling.subhalo_tile(
     subhalo_mass=subhalo_mass,
     kappa_s_limits=SUBHALO_KAPPA_S_LIMITS,
     scale_radius_kpc_limits=SUBHALO_SCALE_RADIUS_KPC_LIMITS,
+    positions=positions,
     n_live=N_LIVE,
     n_batch=N_BATCH,
 )
@@ -322,7 +323,7 @@ tile_result = tiling.subhalo_tile(
 # ---------------------------------------------------------------------------
 # Summary: write one JSON per tile so combine_tiles.py can build the map.
 # ---------------------------------------------------------------------------
-summary_dir = path.join(output_path, "subhalo_tiles", dataset_name, filt)
+summary_dir = path.join(output_path, "subhalo_tiles", dataset_name, filt, MASS_TAG)
 os.makedirs(summary_dir, exist_ok=True)
 
 tile_log_evidence = float(tile_result.samples.log_evidence)
@@ -340,6 +341,7 @@ kpc_per_arcsec = float(
 summary = {
     "dataset": dataset_name,
     "filter": filt,
+    "mass_name": MASS_NAME,
     "tile_index": tile_index,
     "number_of_tiles": NUMBER_OF_TILES,
     "grid_dimension_arcsec": GRID_DIMENSION_ARCSEC,

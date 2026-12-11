@@ -16,15 +16,14 @@ of the reference ``detect.py`` grid-search pipeline (``subhalo_refine``): it
 
 Launch it once, after the tiles + ``combine_tiles.py``:
 
-    python subhalo_refine.py COSJ100024+021749 F444W
+    python subhalo_refine.py
+
+Testing branch: dataset, filter and the path_prefixes are HARDCODED below
+(J24 / F277W / final_outputs). The only optional command-line input is:
 
 Arguments
 ---------
-argv[1]  dataset name        (e.g. "COSJ100024+021749")
-argv[2]  filter              (optional, default "F444W")
-argv[3]  source path_prefix  (optional, default "model_setup_free_source")
-argv[4]  mass   path_prefix  (optional, default "mass_models")
-argv[5]  mass   search name  (optional, default "mass_multipole")
+argv[1]  mass   search name  (optional, default "mass_EPL")
 """
 
 import json
@@ -48,7 +47,7 @@ from slam_pipeline.subhalo.loaders import load_result
 # ---------------------------------------------------------------------------
 cosma_path = path.join(path.sep, "users", "wing-yan.chan", "PyAutoLens-Project")
 workspace_path = cosma_path
-output_path = path.join(cosma_path, "output_sam_v2")
+output_path = path.join(cosma_path, "final_outputs")
 config_path = path.join(cosma_path, "config")
 conf.instance.push(new_path=config_path, output_path=output_path)
 data_path = path.join(workspace_path, "data", "cowls_sam")
@@ -57,13 +56,15 @@ use_jax = True
 
 
 # ---------------------------------------------------------------------------
-# Command-line arguments
+# Hardcoded target (testing branch) + command-line arguments
 # ---------------------------------------------------------------------------
-dataset_name = str(sys.argv[1])
-filt = str(sys.argv[2]) if len(sys.argv) > 2 else "F444W"
-SOURCE_PREFIX = str(sys.argv[3]) if len(sys.argv) > 3 else "model_setup_free_source"
-MASS_PREFIX = str(sys.argv[4]) if len(sys.argv) > 4 else "mass_models"
-MASS_NAME = str(sys.argv[5]) if len(sys.argv) > 5 else "mass_multipole"
+dataset_name = "COSJ100024+021749"
+filt = "F277W"
+MASS_PREFIX = "mass_models"
+MASS_NAME = str(sys.argv[1]) if len(sys.argv) > 1 else "mass_EPL"
+# Must match the tag main_subhalo.py / prepare_subhalo_baseline.py derived from
+# the same mass name, so the refine stage loads the matching baseline and tiles.
+MASS_TAG = MASS_NAME.replace("mass_", "")
 
 
 # ---------------------------------------------------------------------------
@@ -78,10 +79,10 @@ N_LIVE = 600                       # nautilus live points (larger than tiles: fi
 N_BATCH = 16
 
 FILTER_PIXEL_SCALES = {
-    "F444W": 0.063,
-    "F277W": 0.0315,
-    "F150W": 0.0315,
-    "F115W": 0.0315,
+    "F444W": 0.06,
+    "F277W": 0.06,
+    "F150W": 0.03,
+    "F115W": 0.03,
 }
 PSF_FILENAME = "psf.fits"  # the reduction's STPSF kernel (data/cowls_sam/README.md); psf95pc.fits existed only in data/cowls/
 
@@ -135,27 +136,14 @@ dataset = dataset.apply_sparse_operator_cpu()
 
 
 # ---------------------------------------------------------------------------
-# Load the completed chain results from output_sam_v2/ (chain is NOT re-run).
+# Load the completed mass-stage result (chain is NOT re-run). source_pix[1] is
+# NOT loaded: source model, adapt images and positions all come from the mass
+# result (tiling.analysis_from mirrors the main pipeline's positions flow).
 # ---------------------------------------------------------------------------
-source_analysis = al.AnalysisImaging(
-    dataset=dataset,
-    use_jax=use_jax,
-    positions_likelihood_list=[al.PositionsLH(threshold=0.2, positions=p) for p in positions],
-)
-source_pix_result_1 = load_result(
-    output_path=output_path,
-    path_prefix=SOURCE_PREFIX,
-    unique_tag=dataset_name,
-    name="source_pix[1]",
-    analysis=source_analysis,
-)
-
 mass_analysis = al.AnalysisImaging(
     dataset=dataset,
     use_jax=use_jax,
-    positions_likelihood_list=[
-        source_pix_result_1.positions_likelihood_from(factor=3.0, minimum_threshold=0.2)
-    ],
+    positions_likelihood_list=[al.PositionsLH(threshold=0.2, positions=p) for p in positions],
 )
 mass_result = load_result(
     output_path=output_path,
@@ -165,16 +153,20 @@ mass_result = load_result(
     analysis=mass_analysis,
 )
 
+# The analysis the refine fit runs with: identical construction to the
+# baseline and tile fits (adapt images from the mass-stage result).
+subhalo_analysis = tiling.analysis_from(
+    dataset=dataset,
+    mass_result=mass_result,
+    positions=positions,
+)
+
 
 # ---------------------------------------------------------------------------
 # Load the shared no-subhalo baseline (produced by prepare_subhalo_baseline.py).
 # ---------------------------------------------------------------------------
-baseline_unique_tag = f"{dataset_name}_subhalo_baseline"
-baseline_analysis = tiling.analysis_from(
-    dataset=dataset,
-    source_pix_result_1=source_pix_result_1,
-    mass_result=mass_result,
-)
+baseline_unique_tag = f"{dataset_name}_subhalo_baseline_{MASS_TAG}"
+baseline_analysis = subhalo_analysis
 subhalo_no_subhalo_result = load_result(
     output_path=output_path,
     path_prefix="subhalo",
@@ -189,7 +181,7 @@ print(f"Loaded no-subhalo baseline; log_evidence = {baseline_log_evidence:.4f}")
 # ---------------------------------------------------------------------------
 # Find the highest-evidence tile from the per-tile summary JSONs.
 # ---------------------------------------------------------------------------
-summary_dir = path.join(output_path, "subhalo_tiles", dataset_name, filt)
+summary_dir = path.join(output_path, "subhalo_tiles", dataset_name, filt, MASS_TAG)
 tile_files = sorted(f for f in os.listdir(summary_dir) if f.startswith("tile_") and f.endswith(".json"))
 if not tile_files:
     raise FileNotFoundError(
@@ -214,12 +206,12 @@ print(
 winning_tile_result = load_result(
     output_path=output_path,
     path_prefix="subhalo",
-    unique_tag=f"{dataset_name}_subhalo_tile_{winner_index:03d}",
+    unique_tag=f"{dataset_name}_subhalo_tile_{MASS_TAG}_{winner_index:03d}",
     name=f"subhalo_tile_{winner_index:03d}",
     analysis=tiling.analysis_from(
         dataset=dataset,
-        source_pix_result_1=source_pix_result_1,
         mass_result=mass_result,
+        positions=positions,
     ),
 )
 
@@ -229,7 +221,7 @@ winning_tile_result = load_result(
 # ---------------------------------------------------------------------------
 settings_search = af.SettingsSearch(
     path_prefix="subhalo",
-    unique_tag=f"{dataset_name}_subhalo_refine",
+    unique_tag=f"{dataset_name}_subhalo_refine_{MASS_TAG}",
     info=None,
     session=None,
     number_of_cores=16,
@@ -238,7 +230,6 @@ settings_search = af.SettingsSearch(
 refine_result = tiling.subhalo_refine(
     settings_search=settings_search,
     dataset=dataset,
-    source_pix_result_1=source_pix_result_1,
     mass_result=mass_result,
     subhalo_no_subhalo_result=subhalo_no_subhalo_result,
     winning_tile_result=winning_tile_result,
@@ -246,6 +237,7 @@ refine_result = tiling.subhalo_refine(
     kappa_s_limits=SUBHALO_KAPPA_S_LIMITS,
     scale_radius_kpc_limits=SUBHALO_SCALE_RADIUS_KPC_LIMITS,
     centre_sigma_scale=CENTRE_SIGMA_SCALE,
+    positions=positions,
     n_live=N_LIVE,
     n_batch=N_BATCH,
 )
@@ -267,6 +259,7 @@ kpc_per_arcsec = float(
 summary = {
     "dataset": dataset_name,
     "filter": filt,
+    "mass_name": MASS_NAME,
     "winning_tile_index": winner_index,
     "log_evidence_no_subhalo": baseline_log_evidence,
     "log_evidence_with_subhalo_refined": refine_log_evidence,

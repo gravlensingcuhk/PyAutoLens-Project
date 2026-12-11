@@ -11,19 +11,18 @@
 # output and then either loads the baseline or waits for it. It does NOT re-run
 # the SLaM chain.
 #
-# EDIT the arguments below to match the target:
-#   $1 dataset        -> dataset name under data/cowls_sam/
-#   $2 tile index     -> $(Process)
-#   $3 filter         -> F444W / F277W / F150W / F115W
-#   $4 source prefix  -> path_prefix of the finished source_pix[1] result
-#   $5 mass prefix    -> path_prefix of the finished mass_EPL result
+# Testing branch: dataset / filter / prefixes are hardcoded in main_subhalo.py
+# (J24 / F277W / final_outputs). The arguments are:
+#   $1 tile index     -> $(Process)
+#   $2 mass name      -> mass_EPL (default) or mass_multipole; MUST match the
+#                        name the baseline job ran with
 
 universe = vanilla
 getenv = True
 executable = /users/wing-yan.chan/PyAutoLens-Project/proposed_subhalo/run_job_subhalo.sh
 initialdir = /users/wing-yan.chan/PyAutoLens-Project/proposed_subhalo/
 
-arguments = "COSJ100024+021749 $(Process) F444W model_setup_free_source mass_models"
+arguments = "$(Process) mass_EPL"
 
 output = /users/wing-yan.chan/log_files/subhalo_tile_$(Process).out
 error  = /users/wing-yan.chan/log_files/subhalo_tile_$(Process).err

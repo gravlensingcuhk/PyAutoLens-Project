@@ -19,11 +19,11 @@ This directory is **self-contained**: it ships its own complete
 | File | Purpose |
 |------|---------|
 | `slam_pipeline/subhalo/tiling.py` | `make_tiles()`, `subhalo_tile()` (one tile fit), `subhalo_refine()` (final whole-frame fit), and the shared `analysis_from()` / lens-model builder. |
-| `slam_pipeline/subhalo/loaders.py` | Load completed results from `output_sam_v2/` via the directory `Aggregator` **without re-running** them. |
+| `slam_pipeline/subhalo/loaders.py` | Load completed results from `final_outputs/` via the directory `Aggregator` **without re-running** them. |
 | `slam_pipeline/subhalo/detect.py` | Reference in-process pipeline (`subhalo_no_subhalo`, `subhalo_grid_search`, `subhalo_refine`). The baseline stage calls `detect.subhalo_no_subhalo`. |
 | `slam_pipeline/subhalo/database.py` | Standalone example that scrapes results into a `.sqlite`. Run it directly; it is **not** imported by the pipeline. |
 | `prepare_subhalo_baseline.py` | Run **once**: fits the no-subhalo baseline under a tile-independent `unique_tag` so all 16 tiles *and* the refine share one reference evidence. |
-| `main_subhalo.py` | The per-tile job. Loads `source_pix[1]`, `mass_multipole` and the baseline, then runs only its one tile. |
+| `main_subhalo.py` | The per-tile job. Loads the smooth mass model result (default `mass_EPL`) and the baseline, then runs only its one tile. |
 | `combine_tiles.py` | Reads the 16 `tile_###.json` summaries and prints/saves the delta-log-evidence + best-fit mass/centre maps. |
 | `subhalo_refine.py` | Final job (run once, after the tiles): loads the highest-evidence tile and refits the whole frame with the subhalo centre a Gaussian at that position; writes `refine.json`. |
 | `run_job_subhalo*.sh` | Job wrappers. They let XLA use all allocated cores (`CPUS_PER_TASK=16`), matching the JAX-aware `run_job_J18.sh` / `run_job_J24.sh`. |
@@ -39,11 +39,15 @@ clean ΔlogE comparison.
 
 This version instead:
 
-1. **Loads** `source_pix[1]` and `mass_multipole` from your already-finished
+1. **Loads** the smooth mass model result from your already-finished
    `main_runner_*.py` output via the directory `Aggregator` (chain not re-run).
+   `source_pix[1]` is **not** loaded: the fits take their source model
+   (`al.util.chaining.source_from`), adapt images and positions threshold from
+   the mass-stage result, so the pixelization the subhalo fits run with is
+   consistent with the chained priors.
 2. Fits the **no-subhalo baseline once** (`prepare_subhalo_baseline.py`) under a
-   tile-independent `unique_tag = <dataset>_subhalo_baseline`; every tile and the
-   refine load that exact result.
+   tile-independent `unique_tag = <dataset>_subhalo_baseline_<mass_tag>`; every
+   tile and the refine load that exact result.
 3. Each of the 16 jobs runs **only its single subhalo-tile Nautilus fit**.
 4. One **refine** job refits the whole frame at the strongest tile.
 
@@ -55,8 +59,8 @@ it).
 ## How to run
 
 Self-contained — run the condor jobs straight from `proposed_subhalo/`, no
-assembly. After the SLaM runs producing `source_pix[1]` and `mass_multipole`
-have finished:
+assembly. After the SLaM runs producing the smooth mass model
+(`mass_EPL` / `mass_multipole`) have finished:
 
 ```bash
 # 1. Baseline (one job) -- submit first, or together with the tiles (they wait).
@@ -66,7 +70,7 @@ condor_submit submission_subhalo_baseline.sub
 condor_submit submission_subhalo.sub
 
 # 3. After all 16 finish, assemble the delta-log-evidence map:
-uv run python combine_tiles.py COSJ100024+021749 F444W
+uv run python combine_tiles.py            # add "mass_multipole" if the tiles used it
 
 # 4. Final refine (one job, after the tiles): refit the whole frame with the
 #    subhalo centre a Gaussian at the strongest tile's position. Writes
@@ -74,41 +78,41 @@ uv run python combine_tiles.py COSJ100024+021749 F444W
 condor_submit submission_subhalo_refine.sub
 ```
 
-Edit the `arguments =` line in each `.sub` for dataset / filter / prefixes. To
-run a stage by hand instead of via condor, e.g.
-`uv run python subhalo_refine.py COSJ100024+021749 F444W`.
+### Hardcoded target (testing branch)
 
-### path_prefix / name defaults
+Dataset, filter and prefixes are **hardcoded** in the four Python scripts:
+`COSJ100024+021749` (J24), `F277W` (0.06"/px), source prefix
+`model_setup_free_source`, mass prefix `mass_models`, output root
+`final_outputs/`. The only run-time input is the mass **name**:
 
-Both active runners (`main_runner_J24.py`, `main_runner_J18.py`) now write under
-the **same** output root trees, so the defaults cover both:
+* default `mass_EPL` (PowerLaw) — pass `mass_multipole` (PowerLaw + m=3,4
+  multipoles, fit after `mass_EPL` in the same `mass_models` prefix) to build
+  detection on the final smooth model instead.
+* `main_subhalo.py` — argv[1] tile index, argv[2] mass name.
+* `prepare_subhalo_baseline.py` / `subhalo_refine.py` / `combine_tiles.py` —
+  argv[1] mass name.
 
-* source prefix `model_setup_free_source`, mass prefix `mass_models`.
-* mass **name** `mass_multipole` — the final smooth model (PowerLaw + m=3,4
-  multipoles), fit after `mass_EPL` in the same `mass_models` prefix.
+The baseline, tiles, combine and refine **must all run with the same mass
+name** (it selects both the loaded chain result and the tagged output dirs).
 
-The two datasets are distinguished by `unique_tag` (the dataset name), not by
-prefix. Override via argv:
+### Mass-name tagging
 
-* `main_subhalo.py` — argv[4] source prefix, argv[5] mass prefix, argv[6] mass name.
-* `prepare_subhalo_baseline.py` / `subhalo_refine.py` — argv[3] source prefix,
-  argv[4] mass prefix, argv[5] mass name.
-
-If you re-run `source_pix` into a different prefix (e.g. after a fit-quality
-change), update the `arguments =` line in **all three** `.sub` files to match.
-(The archived `main_runner_J24_regularization.py` used `model_setup_free_source_regularized_0`.)
+The mass name is folded into every `unique_tag` and the summary dir as a short
+tag (`mass_EPL` → `EPL`, `mass_multipole` → `multipole`), so an EPL-based scan
+and a multipole-based scan coexist on disk and can never load each other's
+baseline:
 
 ## Output layout
 
 ```
-output_sam_v2/
+final_outputs/
   subhalo/
-    <dataset>_subhalo_baseline/subhalo_base/...        # one shared baseline
-    <dataset>_subhalo_tile_000/subhalo_tile_000/...    # per-tile fits
+    <dataset>_subhalo_baseline_<tag>/subhalo_base/...      # one shared baseline
+    <dataset>_subhalo_tile_<tag>_000/subhalo_tile_000/...  # per-tile fits
     ...
-    <dataset>_subhalo_tile_015/subhalo_tile_015/...
-    <dataset>_subhalo_refine/subhalo_refine/...        # final whole-frame fit
-  subhalo_tiles/<dataset>/<filter>/
+    <dataset>_subhalo_tile_<tag>_015/subhalo_tile_015/...
+    <dataset>_subhalo_refine_<tag>/subhalo_refine/...      # final whole-frame fit
+  subhalo_tiles/<dataset>/<filter>/<tag>/
     tile_000.json ... tile_015.json                    # per-tile summaries
     delta_log_evidence.csv                             # written by combine_tiles.py
     best_fit_mass_at_200.csv
@@ -140,7 +144,7 @@ for iy in range(n):       # y, top -> bottom
    Aggregator loading + one shared baseline.
 3. The reference `main_subhalo.py` hard-coded the cosma path but mixed in a
    `summary_dir` relative to cwd; paths are now all rooted at the workspace
-   `output_sam_v2/` consistently.
+   `final_outputs/` consistently.
 4. `combine_tiles.py` now reports **missing tiles** (NaN cells) instead of
    silently producing a partial map, and writes a mass CSV too.
 
@@ -166,13 +170,24 @@ for iy in range(n):       # y, top -> bottom
   (calling it raises `AttributeError`). It still auto-extracts zipped results on
   first encounter.
 
-* **Mass model = `mass_multipole`.** Detection builds on the final smooth model
-  (PowerLaw + m=3,4 multipoles), fit *after* `mass_EPL` under `mass_models`. The
-  baseline, tiles and refine all default to it, so they agree. The whole pipe
-  runs with `chaining=False`, so the lens is taken from
-  `mass_result.model.galaxies.lens` (multipoles free, initialised from the
-  result) and the `reset_multipoles` branch is not entered — and the bundled
+* **Mass model default = `mass_EPL`.** Detection builds on the PowerLaw-only
+  smooth model by default; pass `mass_multipole` (PowerLaw + m=3,4 multipoles,
+  fit *after* `mass_EPL` under `mass_models`) to use the final smooth model
+  instead. The baseline, tiles, combine and refine all share the same default,
+  so they agree. The whole pipe runs with `chaining=False`, so the lens is
+  taken from `mass_result.model.galaxies.lens` (initialised from the result)
+  and the `reset_multipoles` branch is not entered — and the bundled
   `detect.py` has the multipole typo fixed anyway if you do turn chaining on.
+
+* **Positions flow mirrors the main pipeline.** Every subhalo-stage fit
+  (baseline, tiles, refine) builds its penalty in
+  `tiling.positions_likelihood_list_from`: one `PositionsLH` per hand-marked
+  position set from `positions.json` (never ray-traced solved images), with
+  each threshold = 3× the mass result's source-plane scatter on that set,
+  floored at 0.075" and capped at 0.15" — the same constants as
+  `slam_pipeline/positions_util.py` + `main_runner_J24.py`
+  (`positions_threshold_max = 0.15`). Adapt images likewise come from the
+  mass-stage result, not `source_pix[1]`.
 
 * **Threading / cores (JAX).** With `use_jax=True` the Nautilus search takes the
   JAX path (`autofit .../nautilus/search.py:130`): parallelisation is *disabled*
@@ -204,6 +219,3 @@ for iy in range(n):       # y, top -> bottom
   under Planck15 from the fitted κ_s/r_s and the lens/source redshifts —
   `concentration` and `mass_at_200`. Plot κ_s vs r_s (Figure 5) directly from the
   chains; overlay constant-M₂₀₀ / Ludlow-offset tracks post-hoc if desired.
-
-* **Cosmetic:** a few `.sub` comments still say "mass_EPL result" when describing
-  the mass *prefix* — harmless; the loaded search *name* is `mass_multipole`.
